@@ -399,7 +399,7 @@ def build_tree_layout(data, filter_couple=None):
 
 
 def compute_family_stats(data, roots):
-    """Menghitung jumlah Anak, Menantu, Cucu, Cicit, dst. beserta rincian Laki-laki & Perempuan."""
+    """Menghitung jumlah Anak, Menantu, Cucu, Cicit, dst. beserta rincian Laki-laki/Perempuan & Hidup/Meninggal."""
     gen_labels = {
         1: "Anak",
         2: "Cucu",
@@ -427,28 +427,30 @@ def compute_family_stats(data, roots):
     for r in roots:
         walk(r, 0)
 
-    def count_gender(id_list):
+    def count_details(id_list):
         lk = sum(1 for pid in id_list if data.get(pid, {}).get("gender") == "Laki-laki")
         pr = sum(1 for pid in id_list if data.get(pid, {}).get("gender") == "Perempuan")
-        return len(id_list), lk, pr
+        hidup = sum(1 for pid in id_list if data.get(pid, {}).get("status", "Hidup") == "Hidup")
+        meninggal = sum(1 for pid in id_list if data.get(pid, {}).get("status", "Hidup") == "Meninggal")
+        return len(id_list), lk, pr, hidup, meninggal
 
     stats = []
     max_depth = max(gen_members.keys()) if gen_members else 0
 
-    anak_total, anak_lk, anak_pr = count_gender(gen_members.get(1, []))
-    stats.append(("👶 Anak", anak_total, anak_lk, anak_pr))
+    anak_total, anak_lk, anak_pr, anak_hidup, anak_meninggal = count_details(gen_members.get(1, []))
+    stats.append(("👶 Anak", anak_total, anak_lk, anak_pr, anak_hidup, anak_meninggal))
 
-    men_total, men_lk, men_pr = count_gender(menantu_ids)
-    stats.append(("💍 Menantu", men_total, men_lk, men_pr))
+    men_total, men_lk, men_pr, men_hidup, men_meninggal = count_details(menantu_ids)
+    stats.append(("💍 Menantu", men_total, men_lk, men_pr, men_hidup, men_meninggal))
 
     if max_depth >= 2:
         for d in range(2, max_depth + 1):
             label_base = gen_labels.get(d, f"Generasi ke-{d}")
             ikon = "🧒" if d == 2 else "🍼"
-            tot, lk, pr = count_gender(gen_members.get(d, []))
-            stats.append((f"{ikon} {label_base}", tot, lk, pr))
+            tot, lk, pr, hdp, mng = count_details(gen_members.get(d, []))
+            stats.append((f"{ikon} {label_base}", tot, lk, pr, hdp, mng))
     else:
-        stats.append(("🧒 Cucu", 0, 0, 0))
+        stats.append(("🧒 Cucu", 0, 0, 0, 0, 0))
 
     return stats
 
@@ -1225,7 +1227,7 @@ if not data:
     st.info("👈 Silakan mulai tambahkan anggota keluarga melalui panel di sebelah kiri.")
 else:
     opsi_tampilan = get_opsi_tampilan_pasangan()
-    col_view, col_dl = st.columns([4, 1], vertical_alignment="bottom")
+    col_view, col_dl = st.columns([3, 1], vertical_alignment="bottom")
 
     with col_view:
         pilihan_view = st.selectbox(
@@ -1287,10 +1289,10 @@ else:
                 use_container_width=True,
             )
 
-    # --- STATISTIK JUMLAH KETURUNAN & MENANTU (DENGAN RINCIAN L/P) ---
+    # --- STATISTIK JUMLAH KETURUNAN & MENANTU (DENGAN RINCIAN L/P & HIDUP/MENINGGAL) ---
     stats_list = compute_family_stats(data, roots)
     stat_cols = st.columns(len(stats_list))
-    for col, (label, total, lk, pr) in zip(stat_cols, stats_list):
+    for col, (label, total, lk, pr, hidup, meninggal) in zip(stat_cols, stats_list):
         with col:
             st.markdown(
                 f"""
@@ -1301,6 +1303,11 @@ else:
                     <span style="color:#1565C0;font-weight:600;">♂ {lk} Laki-laki</span>
                     &nbsp;·&nbsp;
                     <span style="color:#C2185B;font-weight:600;">♀ {pr} Perempuan</span>
+                  </div>
+                  <div style="font-size:12px;color:#334155;margin-top:2px;">
+                    <span style="color:#15803D;font-weight:600;">🟢 {hidup} Hidup</span>
+                    &nbsp;·&nbsp;
+                    <span style="color:#64748B;font-weight:600;">🕊️ {meninggal} Meninggal</span>
                   </div>
                 </div>
                 """,
