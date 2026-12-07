@@ -38,16 +38,17 @@ def process_avatar_b64(file_or_b64, gender="Laki-laki", status="Hidup", size=(90
     except Exception:
         img = None
 
+    w, h = size
     if img:
-        img = ImageOps.fit(img, size, Image.Resampling.LANCZOS)
-        mask = Image.new("L", size, 0)
-        ImageDraw.Draw(mask).ellipse((2, 2, size[0] - 2, size[1] - 2), fill=255)
-        output = Image.new("RGBA", size, (0, 0, 0, 0))
+        img = ImageOps.fit(img, (w, h), Image.Resampling.LANCZOS)
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).ellipse((2, 2, w - 2, h - 2), fill=255)
+        output = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         output.paste(img, (0, 0), mask)
-        ImageDraw.Draw(output).ellipse((1, 1, size[0] - 1, size[1] - 1), outline=border_color, width=4)
+        ImageDraw.Draw(output).ellipse((1, 1, w - 1, h - 1), outline=border_color, width=4)
     else:
-        output = Image.new("RGBA", size, (0, 0, 0, 0))
-        ImageDraw.Draw(output).ellipse((2, 2, size[0] - 2, size[1] - 2), fill=bg_color, outline=border_color, width=4)
+        output = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        ImageDraw.Draw(output).ellipse((2, 2, w - 2, h - 2), fill=bg_color, outline=border_color, width=4)
 
     buf = io.BytesIO()
     output.save(buf, format="PNG")
@@ -141,7 +142,11 @@ def normalize_data(raw_data):
         gender = "Perempuan" if raw_gender in ["perempuan", "p", "female", "f", "wanita"] else "Laki-laki"
 
         raw_status = str(info.get("status") or "Hidup").lower()
-        status = "Meninggal" if (raw_status in ["meninggal", "wafat", "deceased", "dead"] or info.get("meninggal") is True) else "Hidup"
+        status = (
+            "Meninggal"
+            if (raw_status in ["meninggal", "wafat", "deceased", "dead"] or info.get("meninggal") is True)
+            else "Hidup"
+        )
 
         pasangan_id = info.get("pasangan_id") or info.get("spouse_id") or info.get("partner_id")
 
@@ -227,7 +232,9 @@ def get_opsi_orang_tua(exclude_id=None):
             if kunci_pair not in pasangan_tercatat:
                 pasangan_tercatat.add(kunci_pair)
                 id_1, id_2 = kunci_pair
-                opsi[f"Pasangan: {data[id_1].get('nama', 'Tanpa Nama')} ❤️ {data[id_2].get('nama', 'Tanpa Nama')}"] = [id_1, id_2]
+                opsi[
+                    f"Pasangan: {data[id_1].get('nama', 'Tanpa Nama')} ❤️ {data[id_2].get('nama', 'Tanpa Nama')}"
+                ] = [id_1, id_2]
 
     for pid, info in data.items():
         if pid == exclude_id:
@@ -330,7 +337,9 @@ def build_tree_layout(data, filter_couple=None):
         if id_1 in data and id_2 in data:
             roots.append(build_unit(id_1, forced_spouse=id_2))
     else:
-        root_candidates = [pid for pid, info in data.items() if not [p for p in info.get("parent_ids", []) if p in data]]
+        root_candidates = [
+            pid for pid, info in data.items() if not [p for p in info.get("parent_ids", []) if p in data]
+        ]
         root_candidates.sort(key=lambda pid: (data[pid].get("anak_ke", 1), data[pid].get("nama", "").lower()))
         for pid in root_candidates:
             if pid not in placed:
@@ -353,10 +362,11 @@ def build_tree_layout(data, filter_couple=None):
             children_w = sum(c.subtree_w for c in unit.children) + SIBLING_GAP * (len(unit.children) - 1)
             unit.subtree_w = max(own_w, children_w)
 
-    max_level = [0]
+    max_level = 0
 
     def assign_pos(unit, left_x, level):
-        max_level[0] = max(max_level[0], level)
+        nonlocal max_level
+        max_level = max(max_level, level)
         center_x = left_x + unit.subtree_w / 2
         unit.y = MARGIN + level * LEVEL_H
         unit.anchor_x = center_x
@@ -382,14 +392,155 @@ def build_tree_layout(data, filter_couple=None):
         total_w += r.subtree_w + SIBLING_GAP * 2
 
     svg_w = max(500, total_w + MARGIN * 2 - SIBLING_GAP * 2)
-    svg_h = max(350, MARGIN * 2 + (max_level[0] + 1) * LEVEL_H)
+    svg_h = max(350, MARGIN * 2 + (max_level + 1) * LEVEL_H)
 
     return roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H
 
 
-def buat_grafik_silsilah_svg(filter_couple=None):
-    data = st.session_state.keluarga
-    roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H = build_tree_layout(data, filter_couple)
+def compute_family_stats(data, roots):
+    """Menghitung jumlah Anak, Menantu, Cucu, Cicit, dst. beserta rincian Laki-laki & Perempuan."""
+    gen_labels = {
+        1: "Anak",
+        2: "Cucu",
+        3: "Cicit",
+        4: "Canggah",
+        5: "Wareng",
+    }
+
+    gen_members = {}
+    menantu_ids = []
+    seen_descendants = set()
+    seen_menantu = set()
+
+    def walk(unit, depth):
+        if depth >= 1:
+            if unit.primary_id not in seen_descendants:
+                seen_descendants.add(unit.primary_id)
+                gen_members.setdefault(depth, []).append(unit.primary_id)
+            if unit.spouse_id and unit.spouse_id not in seen_menantu:
+                seen_menantu.add(unit.spouse_id)
+                menantu_ids.append(unit.spouse_id)
+        for c in unit.children:
+            walk(c, depth + 1)
+
+    for r in roots:
+        walk(r, 0)
+
+    def count_gender(id_list):
+        lk = sum(1 for pid in id_list if data.get(pid, {}).get("gender") == "Laki-laki")
+        pr = sum(1 for pid in id_list if data.get(pid, {}).get("gender") == "Perempuan")
+        return len(id_list), lk, pr
+
+    stats = []
+    max_depth = max(gen_members.keys()) if gen_members else 0
+
+    anak_total, anak_lk, anak_pr = count_gender(gen_members.get(1, []))
+    stats.append(("👶 Anak", anak_total, anak_lk, anak_pr))
+
+    men_total, men_lk, men_pr = count_gender(menantu_ids)
+    stats.append(("💍 Menantu", men_total, men_lk, men_pr))
+
+    if max_depth >= 2:
+        for d in range(2, max_depth + 1):
+            label_base = gen_labels.get(d, f"Generasi ke-{d}")
+            ikon = "🧒" if d == 2 else "🍼"
+            tot, lk, pr = count_gender(gen_members.get(d, []))
+            stats.append((f"{ikon} {label_base}", tot, lk, pr))
+    else:
+        stats.append(("🧒 Cucu", 0, 0, 0))
+
+    return stats
+
+
+def collect_visible_ids(roots):
+    """Mengumpulkan semua ID anggota yang ada dalam pohon silsilah yang sedang ditampilkan."""
+    ids = set()
+
+    def walk(unit):
+        ids.add(unit.primary_id)
+        if unit.spouse_id:
+            ids.add(unit.spouse_id)
+        for c in unit.children:
+            walk(c)
+
+    for r in roots:
+        walk(r)
+    return ids
+
+
+def compute_relationships(data, visible_ids):
+    """Mengelompokkan hubungan keluarga: Kakak Beradik, Persepupuan, Permenantuan, Pasangan."""
+    by_parents = {}
+    for pid in visible_ids:
+        info = data.get(pid, {})
+        pids = tuple(sorted(p for p in info.get("parent_ids", []) if p in data))
+        if pids:
+            by_parents.setdefault(pids, []).append(pid)
+
+    kakak_beradik = []
+    for p_tuple, kids in by_parents.items():
+        if len(kids) >= 2:
+            kids_sorted = sorted(
+                kids, key=lambda cid: (data[cid].get("anak_ke", 1), data[cid].get("nama", "").lower())
+            )
+            parent_names = " & ".join(data[p].get("nama", "?") for p in p_tuple)
+            kakak_beradik.append((parent_names, kids_sorted))
+
+    by_grandparents = {}
+    for pid in visible_ids:
+        info = data.get(pid, {})
+        parent_ids = [p for p in info.get("parent_ids", []) if p in data]
+        for p in parent_ids:
+            gp_ids = tuple(sorted(gp for gp in data[p].get("parent_ids", []) if gp in data))
+            if gp_ids:
+                by_grandparents.setdefault(gp_ids, []).append((pid, p))
+
+    persepupuan = []
+    for gp_tuple, entries in by_grandparents.items():
+        distinct_parents = {p for _, p in entries}
+        if len(distinct_parents) >= 2:
+            gp_names = " & ".join(data[gp].get("nama", "?") for gp in gp_tuple)
+            seen_c = set()
+            unique_entries = []
+            for cid, pid_ortu in entries:
+                if cid not in seen_c:
+                    seen_c.add(cid)
+                    unique_entries.append((cid, pid_ortu))
+            unique_entries.sort(key=lambda item: (data[item[1]].get("nama", ""), data[item[0]].get("anak_ke", 1)))
+            persepupuan.append((gp_names, unique_entries))
+
+    permenantuan = []
+    seen_menantu = set()
+    for pid in visible_ids:
+        info = data.get(pid, {})
+        pids = [p for p in info.get("parent_ids", []) if p in data]
+        pas_id = info.get("pasangan_id")
+        if pids and pas_id and pas_id in visible_ids:
+            pas_pids = [p for p in data[pas_id].get("parent_ids", []) if p in data]
+            if not pas_pids and pas_id not in seen_menantu:
+                seen_menantu.add(pas_id)
+                mertua_names = " & ".join(data[p].get("nama", "?") for p in pids)
+                permenantuan.append((pas_id, pid, mertua_names))
+
+    pasangan_list = []
+    seen_pairs = set()
+    for pid in visible_ids:
+        pas_id = data.get(pid, {}).get("pasangan_id")
+        if pas_id and pas_id in visible_ids:
+            pair = tuple(sorted([pid, pas_id]))
+            if pair not in seen_pairs:
+                seen_pairs.add(pair)
+                pasangan_list.append(pair)
+
+    return {
+        "kakak_beradik": kakak_beradik,
+        "persepupuan": persepupuan,
+        "permenantuan": permenantuan,
+        "pasangan": pasangan_list,
+    }
+
+
+def buat_grafik_silsilah_svg(data, roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H):
     lines = []
     nodes_svg = []
 
@@ -476,10 +627,8 @@ def buat_grafik_silsilah_svg(filter_couple=None):
     )
 
 
-def export_all_formats(filter_couple=None, scale=2):
+def export_all_formats(data, roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H, scale=2):
     """Merender silsilah menjadi file PNG, JPG, WEBP (IMG), dan PDF beresolusi tinggi."""
-    data = st.session_state.keluarga
-    roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H = build_tree_layout(data, filter_couple)
     img_w = int(svg_w * scale)
     img_h = int(svg_h * scale)
     canvas = Image.new("RGBA", (img_w, img_h), (255, 255, 255, 255))
@@ -487,8 +636,12 @@ def export_all_formats(filter_couple=None, scale=2):
 
     def get_font(size, bold=False):
         candidates = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+            if bold
+            else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+            if bold
+            else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         ]
         for path in candidates:
             if os.path.exists(path):
@@ -577,7 +730,11 @@ def export_all_formats(filter_couple=None, scale=2):
                 hx2 = max(max(child_xs), unit.anchor_x)
                 draw.line([hx1 * scale, bus_y * scale, hx2 * scale, bus_y * scale], fill="#455A64", width=line_w)
                 for c in unit.children:
-                    draw.line([c.primary_x * scale, bus_y * scale, c.primary_x * scale, c.y * scale], fill="#455A64", width=line_w)
+                    draw.line(
+                        [c.primary_x * scale, bus_y * scale, c.primary_x * scale, c.y * scale],
+                        fill="#455A64",
+                        width=line_w,
+                    )
 
             for c in unit.children:
                 draw_unit(c)
@@ -859,7 +1016,7 @@ with st.sidebar:
             except Exception as e:
                 st.error(f"File tidak valid: {e}")
 
-# --- AREA UTAMA: PILIHAN KELUARGA, MENU DOWNLOAD & GRAFIK SILSILAH ---
+# --- AREA UTAMA: PILIHAN KELUARGA, STATISTIK, DOWNLOAD, CANVAS & HUBUNGAN ---
 if not data:
     st.info("👈 Silakan mulai tambahkan anggota keluarga melalui panel di sebelah kiri.")
 else:
@@ -875,8 +1032,11 @@ else:
         )
     filter_couple = opsi_tampilan[pilihan_view] if pilihan_view else None
 
-    svg_result = buat_grafik_silsilah_svg(filter_couple=filter_couple)
-    png_bytes, jpg_bytes, webp_bytes, pdf_bytes = export_all_formats(filter_couple=filter_couple)
+    roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H = build_tree_layout(data, filter_couple=filter_couple)
+    svg_result = buat_grafik_silsilah_svg(data, roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H)
+    png_bytes, jpg_bytes, webp_bytes, pdf_bytes = export_all_formats(
+        data, roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H
+    )
 
     if filter_couple and pilihan_view:
         slug_nama = re.sub(r"[^a-zA-Z0-9]+", "_", pilihan_view.replace("Keluarga :", "")).strip("_").lower()
@@ -923,7 +1083,85 @@ else:
                 use_container_width=True,
             )
 
+    # --- STATISTIK JUMLAH KETURUNAN & MENANTU (DENGAN RINCIAN L/P) ---
+    stats_list = compute_family_stats(data, roots)
+    stat_cols = st.columns(len(stats_list))
+    for col, (label, total, lk, pr) in zip(stat_cols, stats_list):
+        with col:
+            st.markdown(
+                f"""
+                <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:8px;">
+                  <div style="font-size:13px;color:#475569;font-weight:600;">{label}</div>
+                  <div style="font-size:24px;font-weight:700;color:#0f172a;line-height:1.2;margin:2px 0;">{total}</div>
+                  <div style="font-size:12px;color:#334155;">
+                    <span style="color:#1565C0;font-weight:600;">♂ {lk} Laki-laki</span>
+                    &nbsp;·&nbsp;
+                    <span style="color:#C2185B;font-weight:600;">♀ {pr} Perempuan</span>
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
     st.caption(
         "💡 **Tips Interaktif:** Gunakan **Scroll Mouse** untuk Zoom In/Out | **Klik & Tahan (Drag)** untuk menggeser canvas silsilah."
     )
     display_interactive_family_tree(svg_result)
+
+    # --- PILIHAN HUBUNGAN KELUARGA DI BAWAH CANVAS ---
+    st.divider()
+    st.subheader("🔍 Daftar Hubungan Keluarga")
+
+    visible_ids = collect_visible_ids(roots)
+    rel_data = compute_relationships(data, visible_ids)
+
+    pilihan_hubungan = st.radio(
+        "Pilih jenis hubungan yang ingin dilihat:",
+        ["👫 Kakak Beradik", "🤝 Persepupuan", "💍 Permenantuan", "💑 Pasangan"],
+        horizontal=True,
+    )
+
+    def format_nama_gender(pid):
+        info = data.get(pid, {})
+        ikon = "♂" if info.get("gender") == "Laki-laki" else "♀"
+        return f"{ikon} {info.get('nama', 'Tanpa Nama')}"
+
+    if pilihan_hubungan == "👫 Kakak Beradik":
+        groups = rel_data["kakak_beradik"]
+        if not groups:
+            st.info("Belum ada data kakak beradik (minimal 2 anak dari orang tua yang sama) pada tampilan ini.")
+        else:
+            for parent_names, kids in groups:
+                with st.expander(f"Anak dari **{parent_names}** ({len(kids)} bersaudara)", expanded=True):
+                    for idx, cid in enumerate(kids, start=1):
+                        anak_ke = data[cid].get("anak_ke", idx)
+                        st.markdown(f"- **Anak ke-{anak_ke}:** {format_nama_gender(cid)}")
+
+    elif pilihan_hubungan == "🤝 Persepupuan":
+        groups = rel_data["persepupuan"]
+        if not groups:
+            st.info("Belum ada data sepupu pada tampilan ini.")
+        else:
+            for gp_names, entries in groups:
+                with st.expander(f"Sepupu (Cucu dari **{gp_names}** — {len(entries)} orang)", expanded=True):
+                    for cid, pid_ortu in entries:
+                        ortu_nama = data[pid_ortu].get("nama", "?")
+                        st.markdown(f"- {format_nama_gender(cid)} *(anak dari {ortu_nama})*")
+
+    elif pilihan_hubungan == "💍 Permenantuan":
+        menantu_list = rel_data["permenantuan"]
+        if not menantu_list:
+            st.info("Belum ada data menantu pada tampilan ini.")
+        else:
+            for menantu_id, pasangan_id, mertua_names in menantu_list:
+                st.markdown(
+                    f"- {format_nama_gender(menantu_id)} — pasangan dari **{data[pasangan_id].get('nama', '?')}** *(menantu dari {mertua_names})*"
+                )
+
+    elif pilihan_hubungan == "💑 Pasangan":
+        pairs = rel_data["pasangan"]
+        if not pairs:
+            st.info("Belum ada data pasangan pada tampilan ini.")
+        else:
+            for id_1, id_2 in pairs:
+                st.markdown(f"- {format_nama_gender(id_1)} ❤️ {format_nama_gender(id_2)}")
