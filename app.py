@@ -214,7 +214,7 @@ def buat_grafik_silsilah_svg():
     dot.attr(rankdir="TB", splines="ortho", nodesep="0.75", ranksep="0.75", newrank="true")
     dot.attr("node", shape="plaintext", fontname="Helvetica", fontsize="11")
 
-    # 1. Buat Node Anggota Silsilah (Foto Lingkaran + Nama + TTL)
+    # 1. Node Anggota (Foto Lingkaran + Nama + TTL)
     for pid, info in data.items():
         nama = info.get("nama", "Tanpa Nama")
         ttl = info.get("ttl", "").strip()
@@ -244,7 +244,7 @@ def buat_grafik_silsilah_svg():
 
         dot.node(pid, label=label_html)
 
-    # 2. Gambar Garis Pernikahan Mendatar (Suami --- O --- Istri)
+    # 2. Garis Pernikahan Sejajar Horizontal (Pasangan)
     marriage_nodes = {}
     pasangan_tergambar = set()
 
@@ -277,7 +277,7 @@ def buat_grafik_silsilah_svg():
                 dot.edge(id_1, m_id, dir="none", color="#E91E63", penwidth="2.2")
                 dot.edge(m_id, id_2, dir="none", color="#E91E63", penwidth="2.2")
 
-    # 3. Kelompokkan Anak Berdasarkan Sumber Orang Tua
+    # 3. Kelompokkan Anak Berdasarkan Orang Tua
     children_by_source = {}
     for pid, info in data.items():
         parent_ids = [p for p in info.get("parent_ids", []) if p in data]
@@ -302,26 +302,32 @@ def buat_grafik_silsilah_svg():
             else:
                 children_by_source.setdefault(p, []).append(pid)
 
-    # 4. Buat Garis Turun + Bus Line Mendatar + Urutkan Anak 1 -> 2 -> 3 Dari Kiri ke Kanan
+    # 4. Garis Hubung Anak (1 Anak vs >1 Anak):
     for source_id, child_ids in children_by_source.items():
         child_ids_sorted = sorted(
             child_ids,
             key=lambda cid: (data[cid].get("anak_ke", 1), data[cid].get("nama", "").lower()),
         )
 
-        bus_id = f"bus_{source_id}"
-        dot.node(bus_id, label="", shape="point", width="0.01", height="0.01")
-        dot.edge(source_id, bus_id, dir="none", color="#455A64", penwidth="1.8")
+        if len(child_ids_sorted) == 1:
+            # Anak Tunggal: 1 Garis Vertikal Langsung
+            cid = child_ids_sorted[0]
+            dot.edge(source_id, cid, dir="none", color="#455A64", penwidth="1.8")
+        else:
+            # >1 Anak: 1 Garis Vertikal -> Garis Horizontal Bus -> Garis Vertikal ke tiap Anak
+            bus_id = f"bus_{source_id}"
+            dot.node(bus_id, label="", shape="point", width="0.01", height="0.01")
+            dot.edge(source_id, bus_id, dir="none", color="#455A64", penwidth="1.8")
 
-        for cid in child_ids_sorted:
-            dot.edge(bus_id, cid, dir="none", color="#455A64", penwidth="1.8")
-
-        with dot.subgraph() as s:
-            s.attr(rank="same")
             for cid in child_ids_sorted:
-                s.node(cid)
-            for i in range(len(child_ids_sorted) - 1):
-                s.edge(child_ids_sorted[i], child_ids_sorted[i + 1], style="invis")
+                dot.edge(bus_id, cid, dir="none", color="#455A64", penwidth="1.8")
+
+            with dot.subgraph() as s:
+                s.attr(rank="same")
+                for cid in child_ids_sorted:
+                    s.node(cid)
+                for i in range(len(child_ids_sorted) - 1):
+                    s.edge(child_ids_sorted[i], child_ids_sorted[i + 1], style="invis")
 
     svg_data = dot.pipe(format="svg").decode("utf-8")
     return svg_data
