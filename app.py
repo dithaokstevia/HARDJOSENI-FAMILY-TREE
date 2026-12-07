@@ -9,12 +9,66 @@ DATA_FILE = "data_keluarga.json"
 st.set_page_config(page_title="Pohon Silsilah Keluarga", page_icon="🌳", layout="wide")
 
 
+def normalize_data(raw_data):
+    """Menyesuaikan format data lama agar kompatibel dan bebas KeyError."""
+    normalized = {}
+
+    if isinstance(raw_data, list):
+        temp = {}
+        for item in raw_data:
+            if isinstance(item, dict):
+                pid = item.get("id") or f"p_{uuid.uuid4().hex[:8]}"
+                temp[pid] = item
+        raw_data = temp
+
+    if not isinstance(raw_data, dict):
+        return {}
+
+    for pid, info in raw_data.items():
+        if not isinstance(info, dict):
+            continue
+
+        nama = info.get("nama") or info.get("name") or "Tanpa Nama"
+
+        raw_gender = str(info.get("gender") or info.get("jenis_kelamin") or "Laki-laki").lower()
+        if raw_gender in ["perempuan", "p", "female", "f", "wanita"]:
+            gender = "Perempuan"
+        else:
+            gender = "Laki-laki"
+
+        raw_status = str(info.get("status") or "Hidup").lower()
+        if raw_status in ["meninggal", "wafat", "deceased", "dead"] or info.get("meninggal") is True:
+            status = "Meninggal"
+        else:
+            status = "Hidup"
+
+        pasangan_id = info.get("pasangan_id") or info.get("spouse_id") or info.get("partner_id")
+
+        if isinstance(info.get("parent_ids"), list):
+            parent_ids = info["parent_ids"]
+        elif info.get("parent_id"):
+            parent_ids = [info["parent_id"]]
+        else:
+            parent_ids = []
+
+        normalized[pid] = {
+            "nama": nama,
+            "gender": gender,
+            "status": status,
+            "pasangan_id": pasangan_id,
+            "parent_ids": parent_ids,
+        }
+
+    return normalized
+
+
 def load_data():
     if "keluarga" not in st.session_state:
         if os.path.exists(DATA_FILE):
             try:
                 with open(DATA_FILE, "r", encoding="utf-8") as f:
-                    st.session_state.keluarga = json.load(f)
+                    raw = json.load(f)
+                st.session_state.keluarga = normalize_data(raw)
             except Exception:
                 st.session_state.keluarga = {}
         else:
@@ -35,14 +89,11 @@ def set_pasangan(id_a, id_b_baru):
     if id_a not in data:
         return
 
-    # Putuskan hubungan dengan pasangan lama milik id_a (jika ada)
     id_b_lama = data[id_a].get("pasangan_id")
     if id_b_lama and id_b_lama in data:
         data[id_b_lama]["pasangan_id"] = None
 
-    # Set pasangan baru
     if id_b_baru and id_b_baru in data and id_b_baru != id_a:
-        # Putuskan hubungan lama milik pasangan baru (jika ada)
         pasangan_lama_target = data[id_b_baru].get("pasangan_id")
         if pasangan_lama_target and pasangan_lama_target in data:
             data[pasangan_lama_target]["pasangan_id"] = None
@@ -58,7 +109,6 @@ def get_opsi_orang_tua(exclude_id=None):
     data = st.session_state.keluarga
     opsi = {"-- Tidak Ada (Akar Keluarga) --": []}
 
-    # 1. Kumpulkan pasangan yang sudah menikah
     pasangan_tercatat = set()
     for pid, info in data.items():
         pas_id = info.get("pasangan_id")
@@ -68,17 +118,18 @@ def get_opsi_orang_tua(exclude_id=None):
             kunci_pair = tuple(sorted([pid, pas_id]))
             if kunci_pair not in pasangan_tercatat:
                 pasangan_tercatat.add(kunci_pair)
-                nama_1 = data[kunci_pair[0]]["nama"]
-                nama_2 = data[kunci_pair[1]]["nama"]
+                id_1, id_2 = kunci_pair[0], kunci_pair[1]
+                nama_1 = data[id_1].get("nama", "Tanpa Nama")
+                nama_2 = data[id_2].get("nama", "Tanpa Nama")
                 label = f"Pasangan: {nama_1} ❤️ {nama_2}"
-                opsi[label] = list(kunci_pair)
+                opsi[label] = [id_1, id_2]
 
-    # 2. Tambahkan opsi orang tua tunggal (untuk anggota yang belum punya pasangan)
     for pid, info in data.items():
         if pid == exclude_id:
             continue
-        if not info.get("pasangan_id"):
-            label = f"Tunggal: {info['nama']}"
+        pas_id = info.get("pasangan_id")
+        if not pas_id or pas_id not in data:
+            label = f"Tunggal: {info.get('nama', 'Tanpa Nama')}"
             opsi[label] = [pid]
 
     return opsi
@@ -102,7 +153,7 @@ def get_node_style(gender, status):
             return {"fillcolor": "#90CAF9", "color": "#1565C0", "fontcolor": "#0D47A1"}
         else:
             return {"fillcolor": "#D6E4F0", "color": "#78909C", "fontcolor": "#546E7A"}
-    else:  # Perempuan
+    else:
         if status == "Hidup":
             return {"fillcolor": "#F48FB1", "color": "#C2185B", "fontcolor": "#880E4F"}
         else:
@@ -117,10 +168,13 @@ def buat_grafik_silsilah():
 
     # 1. Gambar semua node anggota keluarga
     for pid, info in data.items():
-        style = get_node_style(info["gender"], info["status"])
-        ikon = "♂" if info["gender"] == "Laki-laki" else "♀"
-        ket_status = "" if info["status"] == "Hidup" else "\n(Meninggal)"
-        label = f"{ikon} {info['nama']}{ket_status}"
+        nama = info.get("nama", "Tanpa Nama")
+        gender = info.get("gender", "Laki-laki")
+        status = info.get("status", "Hidup")
+        style = get_node_style(gender, status)
+        ikon = "♂" if gender == "Laki-laki" else "♀"
+        ket_status = "" if status == "Hidup" else "\n(Meninggal)"
+        label = f"{ikon} {nama}{ket_status}"
 
         dot.node(
             pid,
@@ -128,23 +182,23 @@ def buat_grafik_silsilah():
             fillcolor=style["fillcolor"],
             color=style["color"],
             fontcolor=style["fontcolor"],
-            penwidth="2" if info["status"] == "Hidup" else "1.2",
+            penwidth="2" if status == "Hidup" else "1.2",
         )
 
-    # 2. Gambar garis pernikahan & node titik pernikahan (union node)
+    # 2. Gambar garis pernikahan & titik sambung tengah
     marriage_nodes = {}
     for pid, info in data.items():
         pas_id = info.get("pasangan_id")
         if pas_id and pas_id in data:
             kunci_pair = tuple(sorted([pid, pas_id]))
             if kunci_pair not in marriage_nodes:
-                m_id = f"m_{kunci_pair[0]}_{kunci_pair[1]}"
+                id_1, id_2 = kunci_pair[0], kunci_pair[1]
+                m_id = f"m_{id_1}_{id_2}"
                 marriage_nodes[kunci_pair] = m_id
 
-                # Buat titik tengah pernikahan sejajar horizontal dengan kedua pasangan
                 with dot.subgraph() as s:
                     s.attr(rank="same")
-                    s.node(kunci_pair[0])
+                    s.node(id_1)
                     s.node(
                         m_id,
                         label="",
@@ -155,22 +209,20 @@ def buat_grafik_silsilah():
                         fillcolor="#E91E63",
                         color="#E91E63",
                     )
-                    s.node(kunci_pair[1])
+                    s.node(id_2)
 
-                dot.edge(kunci_pair[0], m_id, dir="none", color="#E91E63", penwidth="2.2")
-                dot.edge(m_id, kunci_pair[1], dir="none", color="#E91E63", penwidth="2.2")
+                dot.edge(id_1, m_id, dir="none", color="#E91E63", penwidth="2.2")
+                dot.edge(m_id, id_2, dir="none", color="#E91E63", penwidth="2.2")
 
     # 3. Gambar garis orang tua -> anak
     for pid, info in data.items():
         parent_ids = [p for p in info.get("parent_ids", []) if p in data]
-        if len(parent_ids) == 2:
-            kunci_pair = tuple(sorted(parent_ids))
+        if len(parent_ids) >= 2:
+            kunci_pair = tuple(sorted(parent_ids[:2]))
             if kunci_pair in marriage_nodes:
-                # Anak turun dari titik pernikahan A & B
                 dot.edge(marriage_nodes[kunci_pair], pid, color="#455A64", penwidth="1.5")
             else:
-                # Fallback jika pasangan sudah terpisah
-                for p in parent_ids:
+                for p in parent_ids[:2]:
                     dot.edge(p, pid, color="#455A64", penwidth="1.5")
         elif len(parent_ids) == 1:
             p = parent_ids[0]
@@ -194,7 +246,6 @@ st.title("🌳 Pohon Silsilah Keluarga")
 with st.sidebar:
     tab_tambah, tab_edit = st.tabs(["➕ Tambah Anggota", "✏️ Edit / Hapus"])
 
-    # TAB 1: TAMBAH ANGGOTA
     with tab_tambah:
         with st.form("form_tambah", clear_on_submit=True):
             nama_baru = st.text_input("Nama Lengkap*")
@@ -206,7 +257,7 @@ with st.sidebar:
 
             daftar_calon_pasangan = {"-- Belum Menikah / Tidak Ada --": None}
             for pid, info in data.items():
-                daftar_calon_pasangan[info["nama"]] = pid
+                daftar_calon_pasangan[info.get("nama", "Tanpa Nama")] = pid
             pilihan_pasangan = st.selectbox("Pasangan (Menikah dengan)", list(daftar_calon_pasangan.keys()))
 
             submit_tambah = st.form_submit_button("Simpan Anggota", use_container_width=True)
@@ -231,54 +282,49 @@ with st.sidebar:
                     st.success(f"**{nama_baru}** berhasil ditambahkan!")
                     st.rerun()
 
-    # TAB 2: EDIT / HAPUS ANGGOTA
     with tab_edit:
         if not data:
             st.info("Belum ada data anggota untuk diedit.")
         else:
-            daftar_anggota = {f"{info['nama']} ({info['gender']})": pid for pid, info in data.items()}
+            daftar_anggota = {
+                f"{info.get('nama', 'Tanpa Nama')} ({info.get('gender', 'Laki-laki')})": pid
+                for pid, info in data.items()
+            }
             pilih_label = st.selectbox("Pilih Anggota", list(daftar_anggota.keys()))
             edit_id = daftar_anggota[pilih_label]
             info_saat_ini = data[edit_id]
 
             with st.form("form_edit"):
-                edit_nama = st.text_input("Nama Lengkap", value=info_saat_ini["nama"])
+                edit_nama = st.text_input("Nama Lengkap", value=info_saat_ini.get("nama", ""))
                 edit_gender = st.selectbox(
                     "Jenis Kelamin",
                     ["Laki-laki", "Perempuan"],
-                    index=0 if info_saat_ini["gender"] == "Laki-laki" else 1,
+                    index=0 if info_saat_ini.get("gender", "Laki-laki") == "Laki-laki" else 1,
                 )
                 edit_status = st.selectbox(
                     "Status",
                     ["Hidup", "Meninggal"],
-                    index=0 if info_saat_ini["status"] == "Hidup" else 1,
+                    index=0 if info_saat_ini.get("status", "Hidup") == "Hidup" else 1,
                 )
 
-                # Opsi orang tua (tidak boleh memilih diri sendiri)
                 opsi_ortu_edit = get_opsi_orang_tua(exclude_id=edit_id)
                 label_ortu_awal = cari_label_orang_tua_saat_ini(info_saat_ini.get("parent_ids", []), opsi_ortu_edit)
                 list_ortu_keys = list(opsi_ortu_edit.keys())
-                edit_ortu = st.selectbox(
-                    "Orang Tua (Pasangan)",
-                    list_ortu_keys,
-                    index=list_ortu_keys.index(label_ortu_awal),
-                )
+                idx_ortu = list_ortu_keys.index(label_ortu_awal) if label_ortu_awal in list_ortu_keys else 0
+                edit_ortu = st.selectbox("Orang Tua (Pasangan)", list_ortu_keys, index=idx_ortu)
 
-                # Opsi pasangan (tidak boleh memilih diri sendiri)
                 opsi_pas_edit = {"-- Belum Menikah / Tidak Ada --": None}
                 label_pas_awal = "-- Belum Menikah / Tidak Ada --"
                 for pid, info in data.items():
                     if pid != edit_id:
-                        opsi_pas_edit[info["nama"]] = pid
+                        nama_kandidat = info.get("nama", "Tanpa Nama")
+                        opsi_pas_edit[nama_kandidat] = pid
                         if pid == info_saat_ini.get("pasangan_id"):
-                            label_pas_awal = info["nama"]
+                            label_pas_awal = nama_kandidat
 
                 list_pas_keys = list(opsi_pas_edit.keys())
-                edit_pasangan = st.selectbox(
-                    "Pasangan (Menikah dengan)",
-                    list_pas_keys,
-                    index=list_pas_keys.index(label_pas_awal),
-                )
+                idx_pas = list_pas_keys.index(label_pas_awal) if label_pas_awal in list_pas_keys else 0
+                edit_pasangan = st.selectbox("Pasangan (Menikah dengan)", list_pas_keys, index=idx_pas)
 
                 col1, col2 = st.columns(2)
                 simpan_edit = col1.form_submit_button("💾 Simpan", use_container_width=True)
@@ -298,7 +344,6 @@ with st.sidebar:
                         st.rerun()
 
                 if hapus_anggota:
-                    # Putuskan ikatan pasangan & orang tua yang merujuk ke edit_id
                     set_pasangan(edit_id, None)
                     for pid, info in data.items():
                         if edit_id in info.get("parent_ids", []):
