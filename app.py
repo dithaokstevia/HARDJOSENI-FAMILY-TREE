@@ -601,27 +601,28 @@ def describe_blood_relation(data, id_a, id_b, d_a, d_b):
 
 
 def cek_hubungan_dua_orang(data, id_a, id_b):
-    """Mengembalikan hasil hubungan timbal balik: A adalah ... B. B adalah ... A."""
+    """Mengembalikan tuple (baris_a_ke_b, baris_b_ke_a) lengkap dengan keterangan asal hubungan."""
     if id_a not in data or id_b not in data:
-        return "Data anggota tidak ditemukan."
+        return ("Data anggota tidak ditemukan.", "")
 
     nama_a = data[id_a].get("nama", "Tanpa Nama")
     nama_b = data[id_b].get("nama", "Tanpa Nama")
 
     if id_a == id_b:
-        return f"**{nama_a}** adalah orang yang sama dengan **{nama_b}**."
+        return (f"**{nama_a}** dan **{nama_b}** adalah orang yang sama.", "")
+
+    g_a = data[id_a].get("gender", "Laki-laki")
+    g_b = data[id_b].get("gender", "Laki-laki")
 
     if data[id_a].get("pasangan_id") == id_b:
-        g_a = data[id_a].get("gender", "Laki-laki")
-        g_b = data[id_b].get("gender", "Laki-laki")
         peran_a = "Suami" if g_a == "Laki-laki" else "Istri"
         peran_b = "Suami" if g_b == "Laki-laki" else "Istri"
         return (
-            f"**{nama_a}** adalah **{peran_a}** dari **{nama_b}**. "
-            f"**{nama_b}** adalah **{peran_b}** dari **{nama_a}**."
+            f"**{nama_a}** adalah **{peran_a}** dari **{nama_b}**.",
+            f"**{nama_b}** adalah **{peran_b}** dari **{nama_a}**.",
         )
 
-    # Cek hubungan darah langsung / leluhur bersama
+    # 1. Hubungan darah langsung / leluhur bersama
     anc_a = get_ancestors_with_dist(data, id_a)
     anc_b = get_ancestors_with_dist(data, id_b)
     common = set(anc_a.keys()) & set(anc_b.keys())
@@ -631,67 +632,90 @@ def cek_hubungan_dua_orang(data, id_a, id_b):
         d_a, d_b = anc_a[best_lca], anc_b[best_lca]
         rel_ab = describe_blood_relation(data, id_a, id_b, d_a, d_b)
         rel_ba = describe_blood_relation(data, id_b, id_a, d_b, d_a)
+        lca_name = data[best_lca].get("nama", "?")
+        ket = f" *(leluhur bersama: {lca_name})*" if (d_a > 0 and d_b > 0) else ""
         return (
-            f"**{nama_a}** adalah **{rel_ab}** dari **{nama_b}**. "
-            f"**{nama_b}** adalah **{rel_ba}** dari **{nama_a}**."
+            f"**{nama_a}** adalah **{rel_ab}** dari **{nama_b}**{ket}.",
+            f"**{nama_b}** adalah **{rel_ba}** dari **{nama_a}**{ket}.",
         )
 
-    # Cek hubungan pernikahan (Mertua, Menantu, Ipar, Paman/Bibi Ipar, Sepupu Ipar)
+    # 2. Hubungan pernikahan melalui pasangan A atau pasangan B
+    def format_inlaw(id_spouse_side, id_blood_side, pas_id, da, db):
+        n_sp = data[id_spouse_side].get("nama", "?")
+        n_bl = data[id_blood_side].get("nama", "?")
+        n_pas = data[pas_id].get("nama", "?")
+        g_sp = data[id_spouse_side].get("gender", "Laki-laki")
+        g_pas = data[pas_id].get("gender", "Laki-laki")
+        sebutan_pas_ke_sp = "suami" if g_sp == "Laki-laki" else "istri"
+
+        if da == 1 and db == 0:
+            return (
+                f"**{n_sp}** adalah **Menantu** dari **{n_bl}** *({sebutan_pas_ke_sp} dari anak {n_bl}, {n_pas})*.",
+                f"**{n_bl}** adalah **Mertua** dari **{n_sp}** *(orang tua dari {n_pas})*.",
+            )
+        if da == 0 and db == 1:
+            return (
+                f"**{n_sp}** adalah **Mertua** dari **{n_bl}** *(orang tua dari {n_pas})*.",
+                f"**{n_bl}** adalah **Menantu** dari **{n_sp}** *(pasangan dari anak {n_sp}, {n_pas})*.",
+            )
+        if da == 1 and db == 1:
+            return (
+                f"**{n_sp}** adalah **Ipar** dari **{n_bl}** *({sebutan_pas_ke_sp} dari saudara {n_bl}, {n_pas})*.",
+                f"**{n_bl}** adalah **Ipar** dari **{n_sp}** *(saudara dari {n_pas})*.",
+            )
+        if da == 1 and db == 2:
+            seb_sp = "Paman (Ipar)" if g_sp == "Laki-laki" else "Bibi (Ipar)"
+            seb_pas = "paman" if g_pas == "Laki-laki" else "bibi"
+            return (
+                f"**{n_sp}** adalah **{seb_sp}** dari **{n_bl}** *({sebutan_pas_ke_sp} dari {seb_pas}, {n_pas})*.",
+                f"**{n_bl}** adalah **Keponakan (Ipar)** dari **{n_sp}** *(keponakan dari {n_pas})*.",
+            )
+        if da == 2 and db == 1:
+            seb_bl = "Paman (Ipar)" if data[id_blood_side].get("gender") == "Laki-laki" else "Bibi (Ipar)"
+            return (
+                f"**{n_sp}** adalah **Keponakan (Ipar)** dari **{n_bl}** *({sebutan_pas_ke_sp} dari keponakan {n_bl}, {n_pas})*.",
+                f"**{n_bl}** adalah **{seb_bl}** dari **{n_sp}** *(saudara orang tua {n_pas})*.",
+            )
+        if da == 2 and db == 2:
+            return (
+                f"**{n_sp}** adalah **Sepupu (Ipar)** dari **{n_bl}** *({sebutan_pas_ke_sp} dari sepupu {n_bl}, {n_pas})*.",
+                f"**{n_bl}** adalah **Sepupu (Ipar)** dari **{n_sp}** *(sepupu dari {n_pas})*.",
+            )
+        return None
+
     pas_a = data[id_a].get("pasangan_id")
-    pas_b = data[id_b].get("pasangan_id")
-
     if pas_a and pas_a in data:
-        anc_pas_a = get_ancestors_with_dist(data, pas_a)
-        common_pa = set(anc_pas_a.keys()) & set(anc_b.keys())
+        anc_pa = get_ancestors_with_dist(data, pas_a)
+        common_pa = set(anc_pa.keys()) & set(anc_b.keys())
         if common_pa:
-            best = min(common_pa, key=lambda c: anc_pas_a[c] + anc_b[c])
-            da, db = anc_pas_a[best], anc_b[best]
-            g_a = data[id_a].get("gender", "Laki-laki")
-            g_b = data[id_b].get("gender", "Laki-laki")
-            if da == 1 and db == 0:
-                return f"**{nama_a}** adalah **Menantu** dari **{nama_b}**. **{nama_b}** adalah **Mertua** dari **{nama_a}**."
-            if da == 0 and db == 1:
-                return f"**{nama_a}** adalah **Mertua** dari **{nama_b}**. **{nama_b}** adalah **Menantu** dari **{nama_a}**."
-            if da == 1 and db == 1:
-                return f"**{nama_a}** adalah **Ipar** dari **{nama_b}**. **{nama_b}** adalah **Ipar** dari **{nama_a}**."
-            if da == 1 and db == 2:
-                seb_a = "Paman (Ipar)" if g_a == "Laki-laki" else "Bibi (Ipar)"
-                return f"**{nama_a}** adalah **{seb_a}** dari **{nama_b}**. **{nama_b}** adalah **Keponakan (Ipar)** dari **{nama_a}**."
-            if da == 2 and db == 1:
-                seb_b = "Paman (Ipar)" if g_b == "Laki-laki" else "Bibi (Ipar)"
-                return f"**{nama_a}** adalah **Keponakan (Ipar)** dari **{nama_b}**. **{nama_b}** adalah **{seb_b}** dari **{nama_a}**."
-            if da == 2 and db == 2:
-                return f"**{nama_a}** adalah **Sepupu (Ipar)** dari **{nama_b}**. **{nama_b}** adalah **Sepupu (Ipar)** dari **{nama_a}**."
+            best = min(common_pa, key=lambda c: anc_pa[c] + anc_b[c])
+            res = format_inlaw(id_a, id_b, pas_a, anc_pa[best], anc_b[best])
+            if res:
+                return res
 
+    pas_b = data[id_b].get("pasangan_id")
     if pas_b and pas_b in data:
-        anc_pas_b = get_ancestors_with_dist(data, pas_b)
-        common_pb = set(anc_a.keys()) & set(anc_pas_b.keys())
+        anc_pb = get_ancestors_with_dist(data, pas_b)
+        common_pb = set(anc_a.keys()) & set(anc_pb.keys())
         if common_pb:
-            best = min(common_pb, key=lambda c: anc_a[c] + anc_pas_b[c])
-            da, db = anc_a[best], anc_pas_b[best]
-            g_a = data[id_a].get("gender", "Laki-laki")
-            g_b = data[id_b].get("gender", "Laki-laki")
-            if da == 0 and db == 1:
-                return f"**{nama_a}** adalah **Mertua** dari **{nama_b}**. **{nama_b}** adalah **Menantu** dari **{nama_a}**."
-            if da == 1 and db == 0:
-                return f"**{nama_a}** adalah **Menantu** dari **{nama_b}**. **{nama_b}** adalah **Mertua** dari **{nama_a}**."
-            if da == 1 and db == 1:
-                return f"**{nama_a}** adalah **Ipar** dari **{nama_b}**. **{nama_b}** adalah **Ipar** dari **{nama_a}**."
-            if da == 1 and db == 2:
-                seb_a = "Paman (Ipar)" if g_a == "Laki-laki" else "Bibi (Ipar)"
-                return f"**{nama_a}** adalah **{seb_a}** dari **{nama_b}**. **{nama_b}** adalah **Keponakan (Ipar)** dari **{nama_a}**."
-            if da == 2 and db == 1:
-                seb_b = "Paman (Ipar)" if g_b == "Laki-laki" else "Bibi (Ipar)"
-                return f"**{nama_a}** adalah **Keponakan (Ipar)** dari **{nama_b}**. **{nama_b}** adalah **{seb_b}** dari **{nama_a}**."
+            best = min(common_pb, key=lambda c: anc_a[c] + anc_pb[c])
+            res = format_inlaw(id_b, id_a, pas_b, anc_pb[best], anc_a[best])
+            if res:
+                return (res[1], res[0])
 
-    # Cek Besan (anak A menikah dengan anak B)
+    # 3. Cek Besan (anak A menikah dengan anak B)
     anak_a = [cid for cid, info in data.items() if id_a in info.get("parent_ids", [])]
     anak_b = [cid for cid, info in data.items() if id_b in info.get("parent_ids", [])]
     for ca in anak_a:
-        if data[ca].get("pasangan_id") in anak_b:
-            return f"**{nama_a}** adalah **Besan** dari **{nama_b}**. **{nama_b}** adalah **Besan** dari **{nama_a}**."
+        cb = data[ca].get("pasangan_id")
+        if cb in anak_b:
+            n_ca, n_cb = data[ca].get("nama", "?"), data[cb].get("nama", "?")
+            return (
+                f"**{nama_a}** adalah **Besan** dari **{nama_b}** *(anak {n_ca} menikah dengan {n_cb})*.",
+                f"**{nama_b}** adalah **Besan** dari **{nama_a}** *(anak {n_cb} menikah dengan {n_ca})*.",
+            )
 
-    # Fallback BFS jalur terpendek di graf keluarga
+    # 4. Fallback BFS jalur terpendek di graf keluarga
     adj = {pid: [] for pid in data}
     for pid, info in data.items():
         for p in info.get("parent_ids", []):
@@ -709,16 +733,15 @@ def cek_hubungan_dua_orang(data, id_a, id_b):
         if curr == id_b:
             langkah = " ➔ ".join(f"{data[nxt].get('nama', '?')} ({rel})" for nxt, rel in path)
             return (
-                f"**{nama_a}** adalah **Kerabat Jauh** dari **{nama_b}**. "
-                f"**{nama_b}** adalah **Kerabat Jauh** dari **{nama_a}** "
-                f"*(jalur: {nama_a} ➔ {langkah})*."
+                f"**{nama_a}** adalah **Kerabat Jauh** dari **{nama_b}** *(jalur: {nama_a} ➔ {langkah})*.",
+                f"**{nama_b}** adalah **Kerabat Jauh** dari **{nama_a}**.",
             )
         for nxt, rel in adj.get(curr, []):
             if nxt not in visited:
                 visited.add(nxt)
                 q.append((nxt, path + [(nxt, rel)]))
 
-    return f"**{nama_a}** dan **{nama_b}** belum memiliki hubungan darah atau pernikahan yang tercatat."
+    return (f"**{nama_a}** dan **{nama_b}** belum memiliki hubungan darah atau pernikahan yang tercatat.", "")
 
 
 def buat_grafik_silsilah_svg(data, roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H):
@@ -1202,7 +1225,7 @@ if not data:
     st.info("👈 Silakan mulai tambahkan anggota keluarga melalui panel di sebelah kiri.")
 else:
     opsi_tampilan = get_opsi_tampilan_pasangan()
-    col_view, col_dl = st.columns([3, 1], vertical_alignment="bottom")
+    col_view, col_dl = st.columns([4, 1], vertical_alignment="bottom")
 
     with col_view:
         pilihan_view = st.selectbox(
@@ -1402,5 +1425,8 @@ else:
     if pilih_org1 and pilih_org2:
         id_1 = opsi_nama_anggota[pilih_org1]
         id_2 = opsi_nama_anggota[pilih_org2]
-        hasil_hub = cek_hubungan_dua_orang(data, id_1, id_2)
-        st.success(f"**Hasil Hubungan:** {hasil_hub}")
+        baris_1, baris_2 = cek_hubungan_dua_orang(data, id_1, id_2)
+        if baris_2:
+            st.success(f"**Hasil:**\n\n{baris_1}\n\n{baris_2}")
+        else:
+            st.success(f"**Hasil:**\n\n{baris_1}")
