@@ -1,198 +1,320 @@
-import streamlit as st
 import json
 import os
+import uuid
 import graphviz
+import streamlit as st
 
 DATA_FILE = "data_keluarga.json"
 
+st.set_page_config(page_title="Pohon Silsilah Keluarga", page_icon="🌳", layout="wide")
+
+
 def load_data():
-    if os.path.exists(DATA_FILE):
-        with open(DATA_FILE, "r") as f:
-            return json.load(f)
-    return {}
+    if "keluarga" not in st.session_state:
+        if os.path.exists(DATA_FILE):
+            try:
+                with open(DATA_FILE, "r", encoding="utf-8") as f:
+                    st.session_state.keluarga = json.load(f)
+            except Exception:
+                st.session_state.keluarga = {}
+        else:
+            st.session_state.keluarga = {}
 
-def save_data(data):
-    with open(DATA_FILE, "w") as f:
-        json.dump(data, f, indent=4)
 
-data_keluarga = load_data()
+def save_data():
+    try:
+        with open(DATA_FILE, "w", encoding="utf-8") as f:
+            json.dump(st.session_state.keluarga, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
 
-st.set_page_config(page_title="Pohon Silsilah Keluarga", layout="wide")
-st.title("🌳 Aplikasi Silsilah Pohon Keluarga")
 
-menu = st.sidebar.selectbox("Pilih Menu", ["Lihat Pohon Silsilah", "Tambah Anggota", "Hapus Anggota"])
+def set_pasangan(id_a, id_b_baru):
+    """Mengatur hubungan pasangan dua arah secara aman."""
+    data = st.session_state.keluarga
+    if id_a not in data:
+        return
 
-# -------------------------------------------------------------
-# 1. MENU TAMBAH ANGGOTA
-# -------------------------------------------------------------
-if menu == "Tambah Anggota":
-    st.header("📝 Input Anggota Keluarga")
-    
-    with st.form("form_tambah"):
-        nama = st.text_input("Nama Lengkap")
-        gender = st.radio("Jenis Kelamin", ["Laki-laki", "Perempuan"], horizontal=True)
-        
-        tempat_lahir = st.text_input("Tempat Lahir")
-        tgl_lahir = st.date_input("Tanggal Lahir")
-        
-        status_hidup = st.radio("Status Keberadaan", ["Hidup", "Meninggal"], horizontal=True)
-        tgl_meninggal = None
-        if status_hidup == "Meninggal":
-            tgl_meninggal = str(st.date_input("Tanggal Meninggal"))
-            
-        status_nikah = st.radio("Status Pernikahan", ["Belum Menikah", "Sudah Menikah"], horizontal=True)
-        nama_pasangan = ""
-        if status_nikah == "Sudah Menikah":
-            daftar_pasangan = ["Ketik Nama Baru..."] + list(data_keluarga.keys())
-            pilihan_pasangan = st.selectbox("Pilih Suami / Istri (jika sudah ada di sistem)", daftar_pasangan)
-            if pilihan_pasangan == "Ketik Nama Baru...":
-                nama_pasangan = st.text_input("Nama Suami / Istri")
-            else:
-                nama_pasangan = pilihan_pasangan
-            
-        daftar_ortu = ["Tidak Ada / Generasi Pertama"] + list(data_keluarga.keys())
-        orang_tua = st.selectbox("Anak Dari (Orang Tua)", daftar_ortu)
-        
-        submitted = st.form_submit_button("💾 Simpan Anggota")
-        
-        if submitted:
-            if not nama:
-                st.error("Nama lengkap wajib diisi!")
-            elif nama in data_keluarga:
-                st.error("Nama ini sudah terdaftar dalam silsilah!")
-            else:
-                data_keluarga[nama] = {
-                    "gender": gender,
-                    "tempat_lahir": tempat_lahir,
-                    "tgl_lahir": str(tgl_lahir),
-                    "status_hidup": status_hidup,
-                    "tgl_meninggal": tgl_meninggal,
-                    "status_nikah": status_nikah,
-                    "nama_pasangan": nama_pasangan,
-                    "orang_tua": orang_tua if orang_tua != "Tidak Ada / Generasi Pertama" else None
-                }
-                save_data(data_keluarga)
-                st.success(f"Data **{nama}** berhasil disimpan!")
-                st.rerun()
+    # Putuskan hubungan dengan pasangan lama milik id_a (jika ada)
+    id_b_lama = data[id_a].get("pasangan_id")
+    if id_b_lama and id_b_lama in data:
+        data[id_b_lama]["pasangan_id"] = None
 
-# -------------------------------------------------------------
-# 2. MENU HAPUS ANGGOTA
-# -------------------------------------------------------------
-elif menu == "Hapus Anggota":
-    st.header("🗑️ Hapus Anggota Keluarga")
-    if not data_keluarga:
-        st.info("Belum ada data anggota keluarga.")
+    # Set pasangan baru
+    if id_b_baru and id_b_baru in data and id_b_baru != id_a:
+        # Putuskan hubungan lama milik pasangan baru (jika ada)
+        pasangan_lama_target = data[id_b_baru].get("pasangan_id")
+        if pasangan_lama_target and pasangan_lama_target in data:
+            data[pasangan_lama_target]["pasangan_id"] = None
+
+        data[id_a]["pasangan_id"] = id_b_baru
+        data[id_b_baru]["pasangan_id"] = id_a
     else:
-        nama_hapus = st.selectbox("Pilih Anggota yang Ingin Dihapus", list(data_keluarga.keys()))
-        if st.button("❌ Hapus Data Permanen"):
-            del data_keluarga[nama_hapus]
-            save_data(data_keluarga)
-            st.success(f"Data **{nama_hapus}** berhasil dihapus!")
-            st.rerun()
+        data[id_a]["pasangan_id"] = None
 
-# -------------------------------------------------------------
-# 3. MENU VISUALISASI POHON & DETAIL POPUP
-# -------------------------------------------------------------
-elif menu == "Lihat Pohon Silsilah":
-    st.header("🖼️ Diagram Pohon Silsilah")
-    
-    if not data_keluarga:
-        st.info("Belum ada data. Silakan isi data lewat menu 'Tambah Anggota' di sidebar.")
-    else:
-        # Keterangan Warna (Legend)
-        col1, col2, col3, col4 = st.columns(4)
-        col1.markdown("🟦 **Laki-laki (Hidup)**")
-        col2.markdown("🟥 **Perempuan (Hidup)**")
-        col3.markdown("⬛ **Meninggal** *(Warna Pudar/Samar)*")
-        col4.markdown("💖 **Garis Merah**: Hubungan Suami-Istri")
-        
-        st.write("---")
-        
-        graph = graphviz.Digraph()
-        graph.attr(rankdir='TB', spline='ortho')
-        
-        # 1. Gambar Wadah Nama (Nodes)
-        for nama, detail in data_keluarga.items():
-            # Menggunakan .get() aman dari KeyError untuk data lama
-            status_hdp = detail.get("status_hidup", "Hidup")
-            gndr = detail.get("gender", "Laki-laki")
-            
-            if status_hdp == "Meninggal":
-                bg_color = "#E0E0E0"
-                font_color = "#757575"
-                border_color = "#9E9E9E"
-                style_node = "filled,dashed"
-            else:
-                if gndr == "Laki-laki":
-                    bg_color = "#BBDEFB"  # Biru Muda
-                    font_color = "#0D47A1" # Biru Tua
-                    border_color = "#1976D2"
-                else:
-                    bg_color = "#F8BBD0"  # Pink Muda
-                    font_color = "#880E4F" # Pink Tua
-                    border_color = "#C2185B"
-                style_node = "filled"
-            
-            graph.node(
-                nama, 
-                label=nama, 
-                shape="box", 
-                style=style_node, 
-                fillcolor=bg_color, 
-                fontcolor=font_color,
-                color=border_color,
-                fontname="Helvetica-Bold",
-                width="1.8",
-                height="0.6"
-            )
-        
-        # 2. Gambar Garis Hubungan (Edges)
-        pasangan_tergambar = set()
-        
-        for nama, detail in data_keluarga.items():
-            # Garis Orang Tua -> Anak (Abu-abu)
-            if detail.get("orang_tua") and detail["orang_tua"] in data_keluarga:
-                graph.edge(detail["orang_tua"], nama, color="#78909C", penwidth="1.5")
-                
-            # Garis Suami <-> Istri (Merah/Pink Merona tanpa Panah)
-            pasangan = detail.get("nama_pasangan")
-            if pasangan and pasangan in data_keluarga:
-                edge_pair = tuple(sorted([nama, pasangan]))
-                if edge_pair not in pasangan_tergambar:
-                    graph.edge(
-                        nama, 
-                        pasangan, 
-                        color="#E91E63", 
-                        penwidth="3.0", 
-                        dir="none", 
-                        style="solid",
-                        constraint="false"
+
+def get_opsi_orang_tua(exclude_id=None):
+    """Menghasilkan daftar pilihan orang tua: diutamakan pasangan menikah."""
+    data = st.session_state.keluarga
+    opsi = {"-- Tidak Ada (Akar Keluarga) --": []}
+
+    # 1. Kumpulkan pasangan yang sudah menikah
+    pasangan_tercatat = set()
+    for pid, info in data.items():
+        pas_id = info.get("pasangan_id")
+        if pas_id and pas_id in data:
+            if pid == exclude_id or pas_id == exclude_id:
+                continue
+            kunci_pair = tuple(sorted([pid, pas_id]))
+            if kunci_pair not in pasangan_tercatat:
+                pasangan_tercatat.add(kunci_pair)
+                nama_1 = data[kunci_pair[0]]["nama"]
+                nama_2 = data[kunci_pair[1]]["nama"]
+                label = f"Pasangan: {nama_1} ❤️ {nama_2}"
+                opsi[label] = list(kunci_pair)
+
+    # 2. Tambahkan opsi orang tua tunggal (untuk anggota yang belum punya pasangan)
+    for pid, info in data.items():
+        if pid == exclude_id:
+            continue
+        if not info.get("pasangan_id"):
+            label = f"Tunggal: {info['nama']}"
+            opsi[label] = [pid]
+
+    return opsi
+
+
+def cari_label_orang_tua_saat_ini(parent_ids, opsi_dict):
+    """Mencocokkan parent_ids yang tersimpan dengan label dropdown."""
+    if not parent_ids:
+        return "-- Tidak Ada (Akar Keluarga) --"
+    target = set(parent_ids)
+    for label, ids in opsi_dict.items():
+        if set(ids) == target:
+            return label
+    return "-- Tidak Ada (Akar Keluarga) --"
+
+
+def get_node_style(gender, status):
+    """Menentukan warna node sesuai gender; lebih redup jika meninggal."""
+    if gender == "Laki-laki":
+        if status == "Hidup":
+            return {"fillcolor": "#90CAF9", "color": "#1565C0", "fontcolor": "#0D47A1"}
+        else:
+            return {"fillcolor": "#D6E4F0", "color": "#78909C", "fontcolor": "#546E7A"}
+    else:  # Perempuan
+        if status == "Hidup":
+            return {"fillcolor": "#F48FB1", "color": "#C2185B", "fontcolor": "#880E4F"}
+        else:
+            return {"fillcolor": "#EAD5DC", "color": "#9E7B86", "fontcolor": "#6D4C57"}
+
+
+def buat_grafik_silsilah():
+    data = st.session_state.keluarga
+    dot = graphviz.Digraph(format="svg")
+    dot.attr(rankdir="TB", splines="ortho", nodesep="0.6", ranksep="0.8")
+    dot.attr("node", shape="box", style="filled,rounded", fontname="Helvetica", fontsize="11", margin="0.18,0.10")
+
+    # 1. Gambar semua node anggota keluarga
+    for pid, info in data.items():
+        style = get_node_style(info["gender"], info["status"])
+        ikon = "♂" if info["gender"] == "Laki-laki" else "♀"
+        ket_status = "" if info["status"] == "Hidup" else "\n(Meninggal)"
+        label = f"{ikon} {info['nama']}{ket_status}"
+
+        dot.node(
+            pid,
+            label=label,
+            fillcolor=style["fillcolor"],
+            color=style["color"],
+            fontcolor=style["fontcolor"],
+            penwidth="2" if info["status"] == "Hidup" else "1.2",
+        )
+
+    # 2. Gambar garis pernikahan & node titik pernikahan (union node)
+    marriage_nodes = {}
+    for pid, info in data.items():
+        pas_id = info.get("pasangan_id")
+        if pas_id and pas_id in data:
+            kunci_pair = tuple(sorted([pid, pas_id]))
+            if kunci_pair not in marriage_nodes:
+                m_id = f"m_{kunci_pair[0]}_{kunci_pair[1]}"
+                marriage_nodes[kunci_pair] = m_id
+
+                # Buat titik tengah pernikahan sejajar horizontal dengan kedua pasangan
+                with dot.subgraph() as s:
+                    s.attr(rank="same")
+                    s.node(kunci_pair[0])
+                    s.node(
+                        m_id,
+                        label="",
+                        shape="circle",
+                        width="0.18",
+                        height="0.18",
+                        style="filled",
+                        fillcolor="#E91E63",
+                        color="#E91E63",
                     )
-                    pasangan_tergambar.add(edge_pair)
-                
-        st.graphviz_chart(graph, use_container_width=True)
-        
-        st.write("---")
-        
-        # 3. KARTU DETAIL ANGGOTA
-        st.subheader("🔍 Detail Keterangan Anggota")
-        
-        pilihan_detail = st.selectbox("Pilih nama anggota keluarga untuk melihat keterangan lengkap:", ["-- Pilih Nama --"] + list(data_keluarga.keys()))
-        
-        if pilihan_detail != "-- Pilih Nama --":
-            info = data_keluarga[pilihan_detail]
-            
-            with st.expander(f"📌 Kartu Informasi: {pilihan_detail}", expanded=True):
-                c1, c2 = st.columns(2)
-                with c1:
-                    st.write(f"**Nama Lengkap:** {pilihan_detail}")
-                    st.write(f"**Jenis Kelamin:** {info.get('gender', '-')}")
-                    st.write(f"**Tempat, Tgl Lahir:** {info.get('tempat_lahir', '-')}, {info.get('tgl_lahir', '-')}")
-                    st.write(f"**Anak Dari:** {info.get('orang_tua') if info.get('orang_tua') else 'Generasi Pertama / Tidak Terdaftar'}")
-                with c2:
-                    st.write(f"**Status Keberadaan:** {info.get('status_hidup', '-')}")
-                    if info.get('status_hidup') == "Meninggal":
-                        st.write(f"**Tanggal Meninggal:** {info.get('tgl_meninggal', '-')}")
-                    st.write(f"**Status Pernikahan:** {info.get('status_nikah', '-')}")
-                    if info.get('status_nikah') == "Sudah Menikah":
-                        st.write(f"**Nama Suami/Istri:** {info.get('nama_pasangan', '-')}")
+                    s.node(kunci_pair[1])
+
+                dot.edge(kunci_pair[0], m_id, dir="none", color="#E91E63", penwidth="2.2")
+                dot.edge(m_id, kunci_pair[1], dir="none", color="#E91E63", penwidth="2.2")
+
+    # 3. Gambar garis orang tua -> anak
+    for pid, info in data.items():
+        parent_ids = [p for p in info.get("parent_ids", []) if p in data]
+        if len(parent_ids) == 2:
+            kunci_pair = tuple(sorted(parent_ids))
+            if kunci_pair in marriage_nodes:
+                # Anak turun dari titik pernikahan A & B
+                dot.edge(marriage_nodes[kunci_pair], pid, color="#455A64", penwidth="1.5")
+            else:
+                # Fallback jika pasangan sudah terpisah
+                for p in parent_ids:
+                    dot.edge(p, pid, color="#455A64", penwidth="1.5")
+        elif len(parent_ids) == 1:
+            p = parent_ids[0]
+            pas_p = data[p].get("pasangan_id")
+            if pas_p and pas_p in data:
+                kunci_pair = tuple(sorted([p, pas_p]))
+                dot.edge(marriage_nodes[kunci_pair], pid, color="#455A64", penwidth="1.5")
+            else:
+                dot.edge(p, pid, color="#455A64", penwidth="1.5")
+
+    return dot
+
+
+# --- INISIALISASI ---
+load_data()
+data = st.session_state.keluarga
+
+st.title("🌳 Pohon Silsilah Keluarga")
+
+# --- SIDEBAR: TAMBAH & EDIT ---
+with st.sidebar:
+    tab_tambah, tab_edit = st.tabs(["➕ Tambah Anggota", "✏️ Edit / Hapus"])
+
+    # TAB 1: TAMBAH ANGGOTA
+    with tab_tambah:
+        with st.form("form_tambah", clear_on_submit=True):
+            nama_baru = st.text_input("Nama Lengkap*")
+            gender_baru = st.selectbox("Jenis Kelamin", ["Laki-laki", "Perempuan"])
+            status_baru = st.selectbox("Status", ["Hidup", "Meninggal"])
+
+            opsi_ortu = get_opsi_orang_tua()
+            pilihan_ortu = st.selectbox("Orang Tua (Pasangan)", list(opsi_ortu.keys()))
+
+            daftar_calon_pasangan = {"-- Belum Menikah / Tidak Ada --": None}
+            for pid, info in data.items():
+                daftar_calon_pasangan[info["nama"]] = pid
+            pilihan_pasangan = st.selectbox("Pasangan (Menikah dengan)", list(daftar_calon_pasangan.keys()))
+
+            submit_tambah = st.form_submit_button("Simpan Anggota", use_container_width=True)
+
+            if submit_tambah:
+                if not nama_baru.strip():
+                    st.error("Nama tidak boleh kosong!")
+                else:
+                    new_id = f"p_{uuid.uuid4().hex[:8]}"
+                    data[new_id] = {
+                        "nama": nama_baru.strip(),
+                        "gender": gender_baru,
+                        "status": status_baru,
+                        "pasangan_id": None,
+                        "parent_ids": opsi_ortu[pilihan_ortu],
+                    }
+                    pas_id = daftar_calon_pasangan[pilihan_pasangan]
+                    if pas_id:
+                        set_pasangan(new_id, pas_id)
+
+                    save_data()
+                    st.success(f"**{nama_baru}** berhasil ditambahkan!")
+                    st.rerun()
+
+    # TAB 2: EDIT / HAPUS ANGGOTA
+    with tab_edit:
+        if not data:
+            st.info("Belum ada data anggota untuk diedit.")
+        else:
+            daftar_anggota = {f"{info['nama']} ({info['gender']})": pid for pid, info in data.items()}
+            pilih_label = st.selectbox("Pilih Anggota", list(daftar_anggota.keys()))
+            edit_id = daftar_anggota[pilih_label]
+            info_saat_ini = data[edit_id]
+
+            with st.form("form_edit"):
+                edit_nama = st.text_input("Nama Lengkap", value=info_saat_ini["nama"])
+                edit_gender = st.selectbox(
+                    "Jenis Kelamin",
+                    ["Laki-laki", "Perempuan"],
+                    index=0 if info_saat_ini["gender"] == "Laki-laki" else 1,
+                )
+                edit_status = st.selectbox(
+                    "Status",
+                    ["Hidup", "Meninggal"],
+                    index=0 if info_saat_ini["status"] == "Hidup" else 1,
+                )
+
+                # Opsi orang tua (tidak boleh memilih diri sendiri)
+                opsi_ortu_edit = get_opsi_orang_tua(exclude_id=edit_id)
+                label_ortu_awal = cari_label_orang_tua_saat_ini(info_saat_ini.get("parent_ids", []), opsi_ortu_edit)
+                list_ortu_keys = list(opsi_ortu_edit.keys())
+                edit_ortu = st.selectbox(
+                    "Orang Tua (Pasangan)",
+                    list_ortu_keys,
+                    index=list_ortu_keys.index(label_ortu_awal),
+                )
+
+                # Opsi pasangan (tidak boleh memilih diri sendiri)
+                opsi_pas_edit = {"-- Belum Menikah / Tidak Ada --": None}
+                label_pas_awal = "-- Belum Menikah / Tidak Ada --"
+                for pid, info in data.items():
+                    if pid != edit_id:
+                        opsi_pas_edit[info["nama"]] = pid
+                        if pid == info_saat_ini.get("pasangan_id"):
+                            label_pas_awal = info["nama"]
+
+                list_pas_keys = list(opsi_pas_edit.keys())
+                edit_pasangan = st.selectbox(
+                    "Pasangan (Menikah dengan)",
+                    list_pas_keys,
+                    index=list_pas_keys.index(label_pas_awal),
+                )
+
+                col1, col2 = st.columns(2)
+                simpan_edit = col1.form_submit_button("💾 Simpan", use_container_width=True)
+                hapus_anggota = col2.form_submit_button("🗑️ Hapus", use_container_width=True)
+
+                if simpan_edit:
+                    if not edit_nama.strip():
+                        st.error("Nama tidak boleh kosong!")
+                    else:
+                        data[edit_id]["nama"] = edit_nama.strip()
+                        data[edit_id]["gender"] = edit_gender
+                        data[edit_id]["status"] = edit_status
+                        data[edit_id]["parent_ids"] = opsi_ortu_edit[edit_ortu]
+                        set_pasangan(edit_id, opsi_pas_edit[edit_pasangan])
+                        save_data()
+                        st.success("Perubahan disimpan!")
+                        st.rerun()
+
+                if hapus_anggota:
+                    # Putuskan ikatan pasangan & orang tua yang merujuk ke edit_id
+                    set_pasangan(edit_id, None)
+                    for pid, info in data.items():
+                        if edit_id in info.get("parent_ids", []):
+                            info["parent_ids"] = [p for p in info["parent_ids"] if p != edit_id]
+                    del data[edit_id]
+                    save_data()
+                    st.warning("Anggota telah dihapus.")
+                    st.rerun()
+
+# --- AREA UTAMA: GRAFIK SILSILAH ---
+if not data:
+    st.info("👈 Silakan mulai tambahkan anggota keluarga melalui panel di sebelah kiri.")
+else:
+    st.caption(
+        "🎨 **Keterangan Warna:** Biru Cerah = Laki-laki (Hidup) | Biru Redup = Laki-laki (Meninggal) | "
+        "Pink Cerah = Perempuan (Hidup) | Pink Redup = Perempuan (Meninggal) | Garis Pink = Menikah"
+    )
+    grafik = buat_grafik_silsilah()
+    st.graphviz_chart(grafik, use_container_width=True)
