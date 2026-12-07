@@ -4,10 +4,59 @@ import uuid
 import graphviz
 import streamlit as st
 import streamlit.components.v1 as components
+from PIL import Image, ImageDraw, ImageOps
 
 DATA_FILE = "data_keluarga.json"
+UPLOAD_DIR = "uploads"
+os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 st.set_page_config(page_title="Pohon Silsilah Keluarga", page_icon="🌳", layout="wide")
+
+
+def process_avatar(file_or_path, gender="Laki-laki", status="Hidup", pid="temp", size=(90, 90)):
+    """Memotong foto menjadi bentuk lingkaran dengan bingkai warna sesuai gender/status."""
+    if gender == "Laki-laki":
+        border_color = "#1565C0" if status == "Hidup" else "#78909C"
+        bg_color = "#90CAF9" if status == "Hidup" else "#D6E4F0"
+    else:
+        border_color = "#C2185B" if status == "Hidup" else "#9E7B86"
+        bg_color = "#F48FB1" if status == "Hidup" else "#EAD5DC"
+
+    out_file = os.path.join(UPLOAD_DIR, f"{pid}.png")
+
+    try:
+        if file_or_path:
+            if isinstance(file_or_path, str) and os.path.exists(file_or_path):
+                img = Image.open(file_or_path).convert("RGBA")
+            elif hasattr(file_or_path, "read"):
+                file_or_path.seek(0)
+                img = Image.open(file_or_path).convert("RGBA")
+            else:
+                img = None
+        else:
+            img = None
+    except Exception:
+        img = None
+
+    if img:
+        img = ImageOps.fit(img, size, Image.Resampling.LANCZOS)
+        mask = Image.new("L", size, 0)
+        draw_mask = ImageDraw.Draw(mask)
+        draw_mask.ellipse((2, 2, size[0] - 2, size[1] - 2), fill=255)
+
+        output = Image.new("RGBA", size, (0, 0, 0, 0))
+        output.paste(img, (0, 0), mask)
+
+        draw_out = ImageDraw.Draw(output)
+        draw_out.ellipse((1, 1, size[0] - 1, size[1] - 1), outline=border_color, width=4)
+        output.save(out_file, "PNG")
+        return out_file
+    else:
+        output = Image.new("RGBA", size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(output)
+        draw.ellipse((2, 2, size[0] - 2, size[1] - 2), fill=bg_color, outline=border_color, width=4)
+        output.save(out_file, "PNG")
+        return out_file
 
 
 def normalize_data(raw_data):
@@ -31,6 +80,7 @@ def normalize_data(raw_data):
 
         nama = info.get("nama") or info.get("name") or "Tanpa Nama"
         ttl = info.get("ttl") or info.get("tempat_tanggal_lahir") or info.get("birth") or ""
+        foto = info.get("foto") or info.get("foto_path") or ""
 
         raw_gender = str(info.get("gender") or info.get("jenis_kelamin") or "Laki-laki").lower()
         if raw_gender in ["perempuan", "p", "female", "f", "wanita"]:
@@ -65,6 +115,7 @@ def normalize_data(raw_data):
             "ttl": ttl,
             "gender": gender,
             "status": status,
+            "foto": foto,
             "pasangan_id": pasangan_id,
             "parent_ids": parent_ids,
             "anak_ke": anak_ke,
@@ -157,51 +208,43 @@ def cari_label_orang_tua_saat_ini(parent_ids, opsi_dict):
     return "-- Tidak Ada (Akar Keluarga) --"
 
 
-def get_node_style(gender, status):
-    """Menentukan warna node sesuai gender; lebih redup jika meninggal."""
-    if gender == "Laki-laki":
-        if status == "Hidup":
-            return {"fillcolor": "#90CAF9", "color": "#1565C0", "fontcolor": "#0D47A1"}
-        else:
-            return {"fillcolor": "#D6E4F0", "color": "#78909C", "fontcolor": "#546E7A"}
-    else:
-        if status == "Hidup":
-            return {"fillcolor": "#F48FB1", "color": "#C2185B", "fontcolor": "#880E4F"}
-        else:
-            return {"fillcolor": "#EAD5DC", "color": "#9E7B86", "fontcolor": "#6D4C57"}
-
-
 def buat_grafik_silsilah_svg():
     data = st.session_state.keluarga
     dot = graphviz.Digraph(format="svg")
-    # splines=ortho untuk garis 90 derajat rapi tanpa zig-zag berantakan
-    dot.attr(rankdir="TB", splines="ortho", nodesep="0.6", ranksep="0.85", newrank="true")
-    dot.attr("node", shape="box", style="filled,rounded", fontname="Helvetica", fontsize="11", margin="0.18,0.10")
+    dot.attr(rankdir="TB", splines="ortho", nodesep="0.65", ranksep="0.85", newrank="true")
+    dot.attr("node", shape="plaintext", fontname="Helvetica", fontsize="11")
 
-    # 1. Buat Node Anggota
+    # 1. Buat Node Anggota Silsilah dengan Lingkaran Foto / Avatar & Nama (Sama Persis Seperti Source Image)
     for pid, info in data.items():
         nama = info.get("nama", "Tanpa Nama")
         ttl = info.get("ttl", "").strip()
         gender = info.get("gender", "Laki-laki")
         status = info.get("status", "Hidup")
-        style = get_node_style(gender, status)
+        foto_input = info.get("foto")
+
+        avatar_path = process_avatar(foto_input, gender=gender, status=status, pid=pid)
+
         ikon = "♂" if gender == "Laki-laki" else "♀"
+        color_text = "#0D47A1" if gender == "Laki-laki" else "#880E4F"
+        if status == "Meninggal":
+            color_text = "#546E7A" if gender == "Laki-laki" else "#6D4C57"
 
         if ttl:
-            label = f"{ikon} {nama}\n{ttl}"
+            ttl_html = f'<TR><TD ALIGN="CENTER"><FONT POINT-SIZE="9" COLOR="#555555">{ttl}</FONT></TD></TR>'
         else:
-            label = f"{ikon} {nama}"
+            ttl_html = ""
 
-        dot.node(
-            pid,
-            label=label,
-            fillcolor=style["fillcolor"],
-            color=style["color"],
-            fontcolor=style["fontcolor"],
-            penwidth="2" if status == "Hidup" else "1.2",
-        )
+        label_html = f"""<
+        <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="1">
+          <TR><TD ALIGN="CENTER"><IMG SRC="{avatar_path}"/></TD></TR>
+          <TR><TD ALIGN="CENTER"><B><FONT COLOR="{color_text}">{ikon} {nama}</FONT></B></TD></TR>
+          {ttl_html}
+        </TABLE>
+        >"""
 
-    # 2. Gambar Garis Pernikahan (Pasangan Menikah Berdampingan di Rank yang Sama)
+        dot.node(pid, label=label_html)
+
+    # 2. Gambar Garis Pernikahan Mendatar (Pasangan)
     marriage_nodes = {}
     pasangan_tergambar = set()
 
@@ -250,7 +293,7 @@ def buat_grafik_silsilah_svg():
                 for p in parent_ids[:2]:
                     children_by_source.setdefault(p, []).append(pid)
         else:
-            p = parent_ids[0]
+            p = parent_ids
             pas_p = data[p].get("pasangan_id")
             if pas_p and pas_p in data:
                 kunci_pair = tuple(sorted([p, pas_p]))
@@ -259,21 +302,21 @@ def buat_grafik_silsilah_svg():
             else:
                 children_by_source.setdefault(p, []).append(pid)
 
-    # 4. Hubungkan Garis Orang Tua -> Anak Secara Rapi
+    # 4. Gambar Garis Keturunan Lurus Tanpa Panah (Persis Seperti Gambar Source)
     for source_id, child_ids in children_by_source.items():
         child_ids_sorted = sorted(
             child_ids,
             key=lambda cid: (data[cid].get("anak_ke", 1), data[cid].get("nama", "").lower()),
         )
         for cid in child_ids_sorted:
-            dot.edge(source_id, cid, color="#455A64", penwidth="1.5")
+            dot.edge(source_id, cid, dir="none", color="#455A64", penwidth="1.8")
 
     svg_data = dot.pipe(format="svg").decode("utf-8")
     return svg_data
 
 
 def display_interactive_family_tree(svg_code):
-    """Menampilkan grafik silsilah yang dapat di-Zoom In/Out dan di-Pan (Geser)."""
+    """Menampilkan grafik silsilah interaktif (Zoom In/Out + Drag/Pan)."""
     html_code = f"""
     <!DOCTYPE html>
     <html>
@@ -289,12 +332,12 @@ def display_interactive_family_tree(svg_code):
         }}
         #canvas-container {{
           width: 100%;
-          height: 620px;
+          height: 640px;
           border: 1px solid #d0d7de;
           border-radius: 12px;
           overflow: hidden;
           position: relative;
-          background-color: #fcfcfc;
+          background-color: #fafbfc;
           cursor: grab;
           box-shadow: inset 0 0 10px rgba(0,0,0,0.03);
         }}
@@ -432,7 +475,7 @@ def display_interactive_family_tree(svg_code):
     </body>
     </html>
     """
-    components.html(html_code, height=650)
+    components.html(html_code, height=670)
 
 
 # --- INISIALISASI ---
@@ -452,6 +495,8 @@ with st.sidebar:
             gender_baru = st.selectbox("Jenis Kelamin", ["Laki-laki", "Perempuan"])
             status_baru = st.selectbox("Status", ["Hidup", "Meninggal"])
 
+            foto_file = st.file_uploader("🖼️ Foto Profil (Opsional)", type=["png", "jpg", "jpeg", "webp"])
+
             opsi_ortu = get_opsi_orang_tua()
             pilihan_ortu = st.selectbox("Orang Tua (Pasangan)", list(opsi_ortu.keys()))
             anak_ke_baru = st.number_input("Anak ke-", min_value=1, step=1, value=1)
@@ -468,11 +513,16 @@ with st.sidebar:
                     st.error("Nama tidak boleh kosong!")
                 else:
                     new_id = f"p_{uuid.uuid4().hex[:8]}"
+                    foto_path = ""
+                    if foto_file:
+                        foto_path = process_avatar(foto_file, gender=gender_baru, status=status_baru, pid=new_id)
+
                     data[new_id] = {
                         "nama": nama_baru.strip(),
                         "ttl": ttl_baru.strip(),
                         "gender": gender_baru,
                         "status": status_baru,
+                        "foto": foto_path,
                         "pasangan_id": None,
                         "parent_ids": opsi_ortu[pilihan_ortu],
                         "anak_ke": int(anak_ke_baru),
@@ -510,6 +560,8 @@ with st.sidebar:
                     ["Hidup", "Meninggal"],
                     index=0 if info_saat_ini.get("status", "Hidup") == "Hidup" else 1,
                 )
+
+                edit_foto_file = st.file_uploader("🖼️ Ubah Foto Profil (Opsional)", type=["png", "jpg", "jpeg", "webp"])
 
                 opsi_ortu_edit = get_opsi_orang_tua(exclude_id=edit_id)
                 label_ortu_awal = cari_label_orang_tua_saat_ini(info_saat_ini.get("parent_ids", []), opsi_ortu_edit)
@@ -551,6 +603,12 @@ with st.sidebar:
                         data[edit_id]["status"] = edit_status
                         data[edit_id]["parent_ids"] = opsi_ortu_edit[edit_ortu]
                         data[edit_id]["anak_ke"] = int(edit_anak_ke)
+
+                        if edit_foto_file:
+                            data[edit_id]["foto"] = process_avatar(
+                                edit_foto_file, gender=edit_gender, status=edit_status, pid=edit_id
+                            )
+
                         set_pasangan(edit_id, opsi_pas_edit[edit_pasangan])
                         save_data()
                         st.success("Perubahan disimpan!")
@@ -571,7 +629,7 @@ if not data:
     st.info("👈 Silakan mulai tambahkan anggota keluarga melalui panel di sebelah kiri.")
 else:
     st.caption(
-        "💡 **Tips Interaktif:** Gunakan **Scroll Mouse** untuk Zoom In/Out | **Klik & Tahan (Drag)** untuk menggeser canvas pohon silsilah."
+        "💡 **Tips Interaktif:** Gunakan **Scroll Mouse** untuk Zoom In/Out | **Klik & Tahan (Drag)** untuk menggeser canvas silsilah."
     )
     svg_result = buat_grafik_silsilah_svg()
     display_interactive_family_tree(svg_result)
