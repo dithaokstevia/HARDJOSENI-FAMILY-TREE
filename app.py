@@ -3,6 +3,7 @@ import os
 import uuid
 import graphviz
 import streamlit as st
+import streamlit.components.v1 as components
 
 DATA_FILE = "data_keluarga.json"
 
@@ -170,13 +171,13 @@ def get_node_style(gender, status):
             return {"fillcolor": "#EAD5DC", "color": "#9E7B86", "fontcolor": "#6D4C57"}
 
 
-def buat_grafik_silsilah():
+def buat_grafik_silsilah_svg():
     data = st.session_state.keluarga
     dot = graphviz.Digraph(format="svg")
-    dot.attr(rankdir="TB", splines="polyline", nodesep="0.55", ranksep="0.75")
+    dot.attr(rankdir="TB", splines="polyline", nodesep="0.5", ranksep="0.85", compound="true")
     dot.attr("node", shape="box", style="filled,rounded", fontname="Helvetica", fontsize="11", margin="0.18,0.10")
 
-    # 1. Gambar semua node anggota keluarga
+    # 1. Buat Node Anggota
     for pid, info in data.items():
         nama = info.get("nama", "Tanpa Nama")
         ttl = info.get("ttl", "").strip()
@@ -197,21 +198,24 @@ def buat_grafik_silsilah():
             color=style["color"],
             fontcolor=style["fontcolor"],
             penwidth="2" if status == "Hidup" else "1.2",
-            ordering="out",
         )
 
-    # 2. Gambar garis pernikahan & titik sambung tengah
+    # 2. Kelompokkan Pasangan (Menikah) Tepat Berdampingan
     marriage_nodes = {}
+    pasangan_tergambar = set()
+
     for pid, info in data.items():
         pas_id = info.get("pasangan_id")
         if pas_id and pas_id in data:
             kunci_pair = tuple(sorted([pid, pas_id]))
-            if kunci_pair not in marriage_nodes:
+            if kunci_pair not in pasangan_tergambar:
+                pasangan_tergambar.add(kunci_pair)
                 id_1, id_2 = kunci_pair
                 m_id = f"m_{id_1}_{id_2}"
                 marriage_nodes[kunci_pair] = m_id
 
-                with dot.subgraph() as s:
+                # Buat Subgraph Keketatan Tinggi agar Pasangan TIDAK Terpisah
+                with dot.subgraph(name=f"sg_m_{id_1}_{id_2}") as s:
                     s.attr(rank="same")
                     s.node(id_1)
                     s.node(
@@ -224,14 +228,13 @@ def buat_grafik_silsilah():
                         style="filled",
                         fillcolor="#E91E63",
                         color="#E91E63",
-                        ordering="out",
                     )
                     s.node(id_2)
 
-                dot.edge(id_1, m_id, dir="none", color="#E91E63", penwidth="2.2")
-                dot.edge(m_id, id_2, dir="none", color="#E91E63", penwidth="2.2")
+                dot.edge(id_1, m_id, dir="none", color="#E91E63", penwidth="2.2", weight="10")
+                dot.edge(m_id, id_2, dir="none", color="#E91E63", penwidth="2.2", weight="10")
 
-    # 3. Kelompokkan anak berdasarkan sumber orang tua lalu urutkan berdasarkan "anak_ke"
+    # 3. Kelompokkan Anak Berdasarkan Sumber Orang Tua & Urutkan "Anak ke-"
     children_by_source = {}
     for pid, info in data.items():
         parent_ids = [p for p in info.get("parent_ids", []) if p in data]
@@ -256,16 +259,200 @@ def buat_grafik_silsilah():
             else:
                 children_by_source.setdefault(p, []).append(pid)
 
-    # Gambar garis orang tua -> anak secara berurutan (Anak ke-1, ke-2, dst.)
+    # 4. Gambar Garis Keturunan & Kunci Urutan Berdampingan (Rapi dari Kiri ke Kanan)
     for source_id, child_ids in children_by_source.items():
         child_ids_sorted = sorted(
             child_ids,
             key=lambda cid: (data[cid].get("anak_ke", 1), data[cid].get("nama", "").lower()),
         )
-        for cid in child_ids_sorted:
-            dot.edge(source_id, cid, color="#455A64", penwidth="1.5")
 
-    return dot
+        sibling_units = []
+        for cid in child_ids_sorted:
+            dot.edge(source_id, cid, color="#455A64", penwidth="1.5", weight="2")
+
+            pas_c = data[cid].get("pasangan_id")
+            if pas_c and pas_c in data:
+                kunci_pair = tuple(sorted([cid, pas_c]))
+                m_node = marriage_nodes.get(kunci_pair)
+                if m_node:
+                    id_first, id_second = kunci_pair
+                    sibling_units.append([id_first, m_node, id_second])
+                else:
+                    sibling_units.append([cid])
+            else:
+                sibling_units.append([cid])
+
+        # Rantai Garis Kasat Mata (Invisible) untuk Menjaga Urutan Anak 1, 2 (+ Pasangan), 3, dst.
+        for idx in range(len(sibling_units) - 1):
+            left_node = sibling_units[idx][-1]
+            right_node = sibling_units[idx + 1][0]
+            dot.edge(left_node, right_node, style="invis", weight="5")
+
+    svg_data = dot.pipe(format="svg").decode("utf-8")
+    return svg_data
+
+
+def display_interactive_family_tree(svg_code):
+    """Menampilkan grafik silsilah yang dapat di-Zoom In/Out dan di-Pan (Geser)."""
+    html_code = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8">
+      <style>
+        body {{
+          margin: 0;
+          padding: 0;
+          overflow: hidden;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+          user-select: none;
+        }}
+        #canvas-container {{
+          width: 100%;
+          height: 620px;
+          border: 1px solid #d0d7de;
+          border-radius: 12px;
+          overflow: hidden;
+          position: relative;
+          background-color: #fcfcfc;
+          cursor: grab;
+          box-shadow: inset 0 0 10px rgba(0,0,0,0.03);
+        }}
+        #canvas-container:active {{
+          cursor: grabbing;
+        }}
+        #controls {{
+          position: absolute;
+          top: 14px;
+          right: 14px;
+          z-index: 1000;
+          display: flex;
+          gap: 6px;
+          background: rgba(255, 255, 255, 0.95);
+          padding: 6px 8px;
+          border-radius: 8px;
+          box-shadow: 0 4px 14px rgba(0,0,0,0.12);
+          border: 1px solid #e1e4e8;
+        }}
+        .btn {{
+          padding: 6px 12px;
+          cursor: pointer;
+          border: 1px solid #d0d7de;
+          border-radius: 6px;
+          background: #ffffff;
+          font-weight: 600;
+          font-size: 13px;
+          color: #24292e;
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          transition: all 0.15s ease;
+        }}
+        .btn:hover {{
+          background: #f3f4f6;
+          border-color: #0969da;
+          color: #0969da;
+        }}
+        #viewport {{
+          width: 100%;
+          height: 100%;
+          transform-origin: 0 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }}
+        svg {{
+          max-width: none !important;
+          max-height: none !important;
+          width: auto !important;
+          height: auto !important;
+        }}
+      </style>
+    </head>
+    <body>
+      <div id="canvas-container">
+        <div id="controls">
+          <button class="btn" onclick="zoomIn()">🔍➕ Zoom In</button>
+          <button class="btn" onclick="zoomOut()">🔍➖ Zoom Out</button>
+          <button class="btn" onclick="resetZoom()">🔄 Reset</button>
+        </div>
+        <div id="viewport">
+          {svg_code}
+        </div>
+      </div>
+
+      <script>
+        const container = document.getElementById('canvas-container');
+        const viewport = document.getElementById('viewport');
+
+        let scale = 1;
+        let pointX = 0;
+        let pointY = 0;
+        let isDragging = false;
+        let startX = 0;
+        let startY = 0;
+
+        function setTransform() {{
+          viewport.style.transform = `translate(${{pointX}}px, ${{pointY}}px) scale(${{scale}})`;
+        }}
+
+        function zoomIn() {{
+          scale *= 1.25;
+          setTransform();
+        }}
+
+        function zoomOut() {{
+          scale /= 1.25;
+          setTransform();
+        }}
+
+        function resetZoom() {{
+          scale = 1;
+          pointX = 0;
+          pointY = 0;
+          setTransform();
+        }}
+
+        container.addEventListener('mousedown', (e) => {{
+          if (e.target.closest('#controls')) return;
+          isDragging = true;
+          startX = e.clientX - pointX;
+          startY = e.clientY - pointY;
+        }});
+
+        window.addEventListener('mouseup', () => {{
+          isDragging = false;
+        }});
+
+        container.addEventListener('mousemove', (e) => {{
+          if (!isDragging) return;
+          e.preventDefault();
+          pointX = e.clientX - startX;
+          pointY = e.clientY - startY;
+          setTransform();
+        }});
+
+        container.addEventListener('wheel', (e) => {{
+          e.preventDefault();
+          const rect = container.getBoundingClientRect();
+          const mouseX = e.clientX - rect.left;
+          const mouseY = e.clientY - rect.top;
+
+          const delta = (e.deltaY < 0) ? 1.15 : 0.85;
+          const newScale = scale * delta;
+
+          if (newScale < 0.15 || newScale > 6) return;
+
+          pointX = mouseX - (mouseX - pointX) * delta;
+          pointY = mouseY - (mouseY - pointY) * delta;
+          scale = newScale;
+          setTransform();
+        }}, {{ passive: false }});
+      </script>
+    </body>
+    </html>
+    """
+    components.html(html_code, height=650)
 
 
 # --- INISIALISASI ---
@@ -404,8 +591,7 @@ if not data:
     st.info("👈 Silakan mulai tambahkan anggota keluarga melalui panel di sebelah kiri.")
 else:
     st.caption(
-        "🎨 **Keterangan Warna:** Biru Cerah = Laki-laki (Hidup) | Biru Redup = Laki-laki (Meninggal) | "
-        "Pink Cerah = Perempuan (Hidup) | Pink Redup = Perempuan (Meninggal) | Garis Pink = Menikah"
+        "💡 **Tips Interaktif:** Gunakan **Scroll Mouse** untuk Zoom In/Out | **Klik & Tahan (Drag)** untuk menggeser canvas pohon silsilah."
     )
-    grafik = buat_grafik_silsilah()
-    st.graphviz_chart(grafik, use_container_width=True)
+    svg_result = buat_grafik_silsilah_svg()
+    display_interactive_family_tree(svg_result)
