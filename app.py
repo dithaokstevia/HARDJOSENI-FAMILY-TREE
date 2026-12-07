@@ -3,12 +3,13 @@ import html
 import io
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 import uuid
 import streamlit as st
 import streamlit.components.v1 as components
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 DATA_FILE = "data_keluarga.json"
 st.set_page_config(page_title="Pohon Silsilah Keluarga", page_icon="🌳", layout="wide")
@@ -238,6 +239,26 @@ def get_opsi_orang_tua(exclude_id=None):
     return opsi
 
 
+def get_opsi_tampilan_pasangan():
+    """Daftar pilihan tampilan: Keluarga Besar + semua pasangan untuk Keluarga Kecil."""
+    data = st.session_state.keluarga
+    opsi = {"🌳 Keluarga Besar (Semua)": None}
+    pasangan_tercatat = set()
+
+    for pid, info in data.items():
+        pas_id = info.get("pasangan_id")
+        if pas_id and pas_id in data:
+            kunci_pair = tuple(sorted([pid, pas_id]))
+            if kunci_pair not in pasangan_tercatat:
+                pasangan_tercatat.add(kunci_pair)
+                id_1, id_2 = kunci_pair
+                nama_1 = data[id_1].get("nama", "Tanpa Nama")
+                nama_2 = data[id_2].get("nama", "Tanpa Nama")
+                opsi[f"💑 Keluarga Kecil: {nama_1} ❤️ {nama_2}"] = (id_1, id_2)
+
+    return opsi
+
+
 def cari_label_orang_tua_saat_ini(parent_ids, opsi_dict):
     if not parent_ids:
         return "-- Tidak Ada (Akar Keluarga) --"
@@ -260,8 +281,7 @@ class TreeUnit:
         self.y = 0
 
 
-def buat_grafik_silsilah_svg():
-    data = st.session_state.keluarga
+def build_tree_layout(data, filter_couple=None):
     NODE_W = 155
     COUPLE_GAP = 36
     SIBLING_GAP = 28
@@ -284,15 +304,19 @@ def buat_grafik_silsilah_svg():
         kids.sort(key=lambda cid: (data[cid].get("anak_ke", 1), data[cid].get("nama", "").lower()))
         return kids
 
-    def build_unit(pid):
+    def build_unit(pid, forced_spouse=None):
         placed.add(pid)
-        pas_id = data[pid].get("pasangan_id")
         spouse_id = None
-        if pas_id and pas_id in data and pas_id not in placed:
-            pas_parents = [p for p in data[pas_id].get("parent_ids", []) if p in data]
-            if not pas_parents:
-                spouse_id = pas_id
-                placed.add(pas_id)
+        if forced_spouse and forced_spouse in data and forced_spouse not in placed:
+            spouse_id = forced_spouse
+            placed.add(forced_spouse)
+        else:
+            pas_id = data[pid].get("pasangan_id")
+            if pas_id and pas_id in data and pas_id not in placed:
+                pas_parents = [p for p in data[pas_id].get("parent_ids", []) if p in data]
+                if not pas_parents:
+                    spouse_id = pas_id
+                    placed.add(pas_id)
 
         unit = TreeUnit(pid, spouse_id)
         for cid in get_children_ids(pid, spouse_id):
@@ -301,18 +325,23 @@ def buat_grafik_silsilah_svg():
         return unit
 
     roots = []
-    root_candidates = [pid for pid, info in data.items() if not [p for p in info.get("parent_ids", []) if p in data]]
-    root_candidates.sort(key=lambda pid: (data[pid].get("anak_ke", 1), data[pid].get("nama", "").lower()))
-    for pid in root_candidates:
-        if pid not in placed:
-            pas_id = data[pid].get("pasangan_id")
-            if pas_id and pas_id in data and [p for p in data[pas_id].get("parent_ids", []) if p in data]:
-                continue
-            roots.append(build_unit(pid))
+    if filter_couple and len(filter_couple) == 2:
+        id_1, id_2 = filter_couple
+        if id_1 in data and id_2 in data:
+            roots.append(build_unit(id_1, forced_spouse=id_2))
+    else:
+        root_candidates = [pid for pid, info in data.items() if not [p for p in info.get("parent_ids", []) if p in data]]
+        root_candidates.sort(key=lambda pid: (data[pid].get("anak_ke", 1), data[pid].get("nama", "").lower()))
+        for pid in root_candidates:
+            if pid not in placed:
+                pas_id = data[pid].get("pasangan_id")
+                if pas_id and pas_id in data and [p for p in data[pas_id].get("parent_ids", []) if p in data]:
+                    continue
+                roots.append(build_unit(pid))
 
-    for pid in data:
-        if pid not in placed:
-            roots.append(build_unit(pid))
+        for pid in data:
+            if pid not in placed:
+                roots.append(build_unit(pid))
 
     def compute_width(unit):
         own_w = NODE_W if not unit.spouse_id else (NODE_W * 2 + COUPLE_GAP)
@@ -355,6 +384,12 @@ def buat_grafik_silsilah_svg():
     svg_w = max(500, total_w + MARGIN * 2 - SIBLING_GAP * 2)
     svg_h = max(350, MARGIN * 2 + (max_level[0] + 1) * LEVEL_H)
 
+    return roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H
+
+
+def buat_grafik_silsilah_svg(filter_couple=None):
+    data = st.session_state.keluarga
+    roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H = build_tree_layout(data, filter_couple)
     lines = []
     nodes_svg = []
 
@@ -410,18 +445,15 @@ def buat_grafik_silsilah_svg():
                     f'stroke="#455A64" stroke-width="2" />'
                 )
             else:
-                # 1 garis vertikal turun dari orang tua
                 lines.append(
                     f'<line x1="{unit.anchor_x}" y1="{start_y}" x2="{unit.anchor_x}" y2="{bus_y}" '
                     f'stroke="#455A64" stroke-width="2" />'
                 )
-                # 1 garis horizontal lurus tunggal untuk semua anak
                 hx1 = min(min(child_xs), unit.anchor_x)
                 hx2 = max(max(child_xs), unit.anchor_x)
                 lines.append(
                     f'<line x1="{hx1}" y1="{bus_y}" x2="{hx2}" y2="{bus_y}" stroke="#455A64" stroke-width="2" />'
                 )
-                # 1 garis vertikal turun ke masing-masing anak
                 for c in unit.children:
                     lines.append(
                         f'<line x1="{c.primary_x}" y1="{bus_y}" x2="{c.primary_x}" y2="{c.y}" '
@@ -442,6 +474,128 @@ def buat_grafik_silsilah_svg():
         + "\n".join(nodes_svg)
         + "</svg>"
     )
+
+
+def export_png_and_pdf(filter_couple=None, scale=2):
+    """Merender silsilah menjadi file PNG dan PDF beresolusi tinggi."""
+    data = st.session_state.keluarga
+    roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H = build_tree_layout(data, filter_couple)
+    img_w = int(svg_w * scale)
+    img_h = int(svg_h * scale)
+    canvas = Image.new("RGBA", (img_w, img_h), (255, 255, 255, 255))
+    draw = ImageDraw.Draw(canvas)
+
+    def get_font(size, bold=False):
+        candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
+        for path in candidates:
+            if os.path.exists(path):
+                try:
+                    return ImageFont.truetype(path, int(size * scale))
+                except Exception:
+                    pass
+        return ImageFont.load_default()
+
+    font_name = get_font(13, bold=True)
+    font_ttl = get_font(11, bold=False)
+
+    def draw_person(pid, cx, cy):
+        info = data[pid]
+        nama = info.get("nama", "Tanpa Nama")
+        ttl = info.get("ttl", "").strip()
+        gender = info.get("gender", "Laki-laki")
+        status = info.get("status", "Hidup")
+        ikon = "♂" if gender == "Laki-laki" else "♀"
+        color_text = "#0D47A1" if gender == "Laki-laki" else "#880E4F"
+        if status == "Meninggal":
+            color_text = "#546E7A" if gender == "Laki-laki" else "#6D4C57"
+
+        foto_val = info.get("foto", "")
+        if not (isinstance(foto_val, str) and foto_val.startswith("data:image")):
+            foto_val = process_avatar_b64(foto_val, gender=gender, status=status)
+
+        raw_b64 = foto_val.split(",", 1)[1]
+        av_img = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("RGBA")
+        av_s = int(AVATAR_SIZE * scale)
+        av_img = av_img.resize((av_s, av_s), Image.Resampling.LANCZOS)
+        ax = int((cx - AVATAR_R) * scale)
+        ay = int(cy * scale)
+        canvas.paste(av_img, (ax, ay), av_img)
+
+        draw.text(
+            (cx * scale, (cy + AVATAR_SIZE + 14) * scale),
+            f"{ikon} {nama}",
+            fill=color_text,
+            font=font_name,
+            anchor="mm",
+        )
+        if ttl:
+            draw.text(
+                (cx * scale, (cy + AVATAR_SIZE + 31) * scale),
+                ttl,
+                fill="#555555",
+                font=font_ttl,
+                anchor="mm",
+            )
+
+    def draw_unit(unit):
+        if unit.spouse_id:
+            my = unit.y + AVATAR_R
+            draw.line(
+                [(unit.primary_x + AVATAR_R) * scale, my * scale, (unit.spouse_x - AVATAR_R) * scale, my * scale],
+                fill="#E91E63",
+                width=max(2, int(2.5 * scale)),
+            )
+            r_px = 5 * scale
+            draw.ellipse(
+                [unit.anchor_x * scale - r_px, my * scale - r_px, unit.anchor_x * scale + r_px, my * scale + r_px],
+                fill="#E91E63",
+            )
+            start_y = my
+        else:
+            start_y = unit.y + AVATAR_SIZE + (44 if data[unit.primary_id].get("ttl", "").strip() else 26)
+
+        if unit.children:
+            bus_y = unit.y + LEVEL_H - 32
+            child_xs = [c.primary_x for c in unit.children]
+            line_w = max(2, int(2 * scale))
+            if len(unit.children) == 1 and abs(unit.anchor_x - child_xs[0]) < 1:
+                draw.line(
+                    [unit.anchor_x * scale, start_y * scale, child_xs[0] * scale, unit.children[0].y * scale],
+                    fill="#455A64",
+                    width=line_w,
+                )
+            else:
+                draw.line(
+                    [unit.anchor_x * scale, start_y * scale, unit.anchor_x * scale, bus_y * scale],
+                    fill="#455A64",
+                    width=line_w,
+                )
+                hx1 = min(min(child_xs), unit.anchor_x)
+                hx2 = max(max(child_xs), unit.anchor_x)
+                draw.line([hx1 * scale, bus_y * scale, hx2 * scale, bus_y * scale], fill="#455A64", width=line_w)
+                for c in unit.children:
+                    draw.line([c.primary_x * scale, bus_y * scale, c.primary_x * scale, c.y * scale], fill="#455A64", width=line_w)
+
+            for c in unit.children:
+                draw_unit(c)
+
+        draw_person(unit.primary_id, unit.primary_x, unit.y)
+        if unit.spouse_id:
+            draw_person(unit.spouse_id, unit.spouse_x, unit.y)
+
+    for r in roots:
+        draw_unit(r)
+
+    png_buf = io.BytesIO()
+    canvas.save(png_buf, format="PNG")
+
+    pdf_buf = io.BytesIO()
+    canvas.convert("RGB").save(pdf_buf, format="PDF", resolution=150.0)
+
+    return png_buf.getvalue(), pdf_buf.getvalue()
 
 
 def display_interactive_family_tree(svg_code):
@@ -697,12 +851,52 @@ with st.sidebar:
             except Exception as e:
                 st.error(f"File tidak valid: {e}")
 
-# --- AREA UTAMA: GRAFIK SILSILAH ---
+# --- AREA UTAMA: PILIHAN TAMPILAN, DOWNLOAD & GRAFIK SILSILAH ---
 if not data:
     st.info("👈 Silakan mulai tambahkan anggota keluarga melalui panel di sebelah kiri.")
 else:
+    opsi_tampilan = get_opsi_tampilan_pasangan()
+    col_view, col_png, col_pdf, col_svg = st.columns([3, 1, 1, 1], vertical_alignment="bottom")
+
+    with col_view:
+        pilihan_view = st.selectbox("👨‍👩‍👧‍👦 Pilih Tampilan Silsilah", list(opsi_tampilan.keys()))
+    filter_couple = opsi_tampilan[pilihan_view]
+
+    svg_result = buat_grafik_silsilah_svg(filter_couple=filter_couple)
+    png_bytes, pdf_bytes = export_png_and_pdf(filter_couple=filter_couple)
+
+    if filter_couple:
+        slug_nama = re.sub(r"[^a-zA-Z0-9]+", "_", pilihan_view.replace("💑 Keluarga Kecil:", "")).strip("_").lower()
+        base_filename = f"silsilah_keluarga_{slug_nama}"
+    else:
+        base_filename = "silsilah_keluarga_besar"
+
+    with col_png:
+        st.download_button(
+            "🖼️ Gambar (PNG)",
+            data=png_bytes,
+            file_name=f"{base_filename}.png",
+            mime="image/png",
+            use_container_width=True,
+        )
+    with col_pdf:
+        st.download_button(
+            "📄 PDF",
+            data=pdf_bytes,
+            file_name=f"{base_filename}.pdf",
+            mime="application/pdf",
+            use_container_width=True,
+        )
+    with col_svg:
+        st.download_button(
+            "📐 SVG",
+            data=svg_result.encode("utf-8"),
+            file_name=f"{base_filename}.svg",
+            mime="image/svg+xml",
+            use_container_width=True,
+        )
+
     st.caption(
         "💡 **Tips Interaktif:** Gunakan **Scroll Mouse** untuk Zoom In/Out | **Klik & Tahan (Drag)** untuk menggeser canvas silsilah."
     )
-    svg_result = buat_grafik_silsilah_svg()
     display_interactive_family_tree(svg_result)
