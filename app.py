@@ -825,7 +825,7 @@ def buat_grafik_silsilah_svg(data, roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, L
             if tgl_nikah:
                 nodes_svg.append(
                     f'<text x="{unit.anchor_x}" y="{my - 11}" text-anchor="middle" '
-                    f'font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#AD1457">'
+                    f'font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#B45309">'
                     f'💍 {html.escape(tgl_nikah)}</text>'
                 )
             start_y = my
@@ -957,7 +957,7 @@ def export_all_formats(data, roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H
                 draw.text(
                     (unit.anchor_x * scale, (my - 14) * scale),
                     tgl_nikah,
-                    fill="#AD1457",
+                    fill="#B45309",
                     font=font_nikah,
                     anchor="mm",
                 )
