@@ -1,20 +1,21 @@
+import base64
+import html
+import io
 import json
 import os
+import urllib.error
+import urllib.request
 import uuid
-import graphviz
 import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image, ImageDraw, ImageOps
 
 DATA_FILE = "data_keluarga.json"
-UPLOAD_DIR = "uploads"
-os.makedirs(UPLOAD_DIR, exist_ok=True)
-
 st.set_page_config(page_title="Pohon Silsilah Keluarga", page_icon="🌳", layout="wide")
 
 
-def process_avatar(file_or_path, gender="Laki-laki", status="Hidup", pid="temp", size=(90, 90)):
-    """Memotong foto menjadi bentuk lingkaran dengan bingkai warna sesuai gender/status."""
+def process_avatar_b64(file_or_b64, gender="Laki-laki", status="Hidup", size=(90, 90)):
+    """Membuat foto profil lingkaran (base64 PNG) dengan bingkai warna sesuai gender & status."""
     if gender == "Laki-laki":
         border_color = "#1565C0" if status == "Hidup" else "#78909C"
         bg_color = "#90CAF9" if status == "Hidup" else "#D6E4F0"
@@ -22,47 +23,100 @@ def process_avatar(file_or_path, gender="Laki-laki", status="Hidup", pid="temp",
         border_color = "#C2185B" if status == "Hidup" else "#9E7B86"
         bg_color = "#F48FB1" if status == "Hidup" else "#EAD5DC"
 
-    out_file = os.path.join(UPLOAD_DIR, f"{pid}.png")
-
+    img = None
     try:
-        if file_or_path:
-            if isinstance(file_or_path, str) and os.path.exists(file_or_path):
-                img = Image.open(file_or_path).convert("RGBA")
-            elif hasattr(file_or_path, "read"):
-                file_or_path.seek(0)
-                img = Image.open(file_or_path).convert("RGBA")
-            else:
-                img = None
-        else:
-            img = None
+        if file_or_b64:
+            if isinstance(file_or_b64, str) and file_or_b64.startswith("data:image"):
+                raw_b64 = file_or_b64.split(",", 1)[1]
+                img = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("RGBA")
+            elif isinstance(file_or_b64, str) and os.path.exists(file_or_b64):
+                img = Image.open(file_or_b64).convert("RGBA")
+            elif hasattr(file_or_b64, "read"):
+                file_or_b64.seek(0)
+                img = Image.open(file_or_b64).convert("RGBA")
     except Exception:
         img = None
 
     if img:
         img = ImageOps.fit(img, size, Image.Resampling.LANCZOS)
         mask = Image.new("L", size, 0)
-        draw_mask = ImageDraw.Draw(mask)
-        draw_mask.ellipse((2, 2, size[0] - 2, size[1] - 2), fill=255)
-
+        ImageDraw.Draw(mask).ellipse((2, 2, size[0] - 2, size[1] - 2), fill=255)
         output = Image.new("RGBA", size, (0, 0, 0, 0))
         output.paste(img, (0, 0), mask)
-
-        draw_out = ImageDraw.Draw(output)
-        draw_out.ellipse((1, 1, size[0] - 1, size[1] - 1), outline=border_color, width=4)
-        output.save(out_file, "PNG")
-        return out_file
+        ImageDraw.Draw(output).ellipse((1, 1, size[0] - 1, size[1] - 1), outline=border_color, width=4)
     else:
         output = Image.new("RGBA", size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(output)
-        draw.ellipse((2, 2, size[0] - 2, size[1] - 2), fill=bg_color, outline=border_color, width=4)
-        output.save(out_file, "PNG")
-        return out_file
+        ImageDraw.Draw(output).ellipse((2, 2, size[0] - 2, size[1] - 2), fill=bg_color, outline=border_color, width=4)
+
+    buf = io.BytesIO()
+    output.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8")
+
+
+def is_github_sync_configured():
+    try:
+        return bool(st.secrets.get("GITHUB_TOKEN") and st.secrets.get("GITHUB_REPO"))
+    except Exception:
+        return False
+
+
+def sync_to_github(json_str):
+    """Menyimpan data_keluarga.json ke GitHub secara otomatis jika Secrets sudah diatur."""
+    try:
+        token = st.secrets.get("GITHUB_TOKEN", "")
+        repo = st.secrets.get("GITHUB_REPO", "")
+        branch = st.secrets.get("GITHUB_BRANCH", "main")
+    except Exception:
+        return False, "Secrets belum diatur"
+
+    if not token or not repo:
+        return False, "GITHUB_TOKEN / GITHUB_REPO kosong"
+
+    api_url = f"https://api.github.com/repos/{repo}/contents/{DATA_FILE}"
+    headers = {
+        "Authorization": f"token {token}",
+        "Accept": "application/vnd.github.v3+json",
+        "User-Agent": "Streamlit-Family-Tree",
+    }
+
+    sha = None
+    try:
+        req_get = urllib.request.Request(f"{api_url}?ref={branch}", headers=headers, method="GET")
+        with urllib.request.urlopen(req_get, timeout=10) as resp:
+            sha = json.loads(resp.read().decode("utf-8")).get("sha")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            return False, f"GitHub error: {e.code}"
+    except Exception as e:
+        return False, str(e)
+
+    payload = {
+        "message": "Update data_keluarga.json dari Streamlit",
+        "content": base64.b64encode(json_str.encode("utf-8")).decode("utf-8"),
+        "branch": branch,
+    }
+    if sha:
+        payload["sha"] = sha
+
+    try:
+        req_put = urllib.request.Request(
+            api_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={**headers, "Content-Type": "application/json"},
+            method="PUT",
+        )
+        with urllib.request.urlopen(req_put, timeout=10) as resp:
+            if resp.status in (200, 201):
+                return True, "Tersimpan ke GitHub"
+    except Exception as e:
+        return False, str(e)
+
+    return False, "Gagal menyimpan ke GitHub"
 
 
 def normalize_data(raw_data):
     """Menyesuaikan format data lama agar kompatibel dan bebas KeyError."""
     normalized = {}
-
     if isinstance(raw_data, list):
         temp = {}
         for item in raw_data:
@@ -83,16 +137,10 @@ def normalize_data(raw_data):
         foto = info.get("foto") or info.get("foto_path") or ""
 
         raw_gender = str(info.get("gender") or info.get("jenis_kelamin") or "Laki-laki").lower()
-        if raw_gender in ["perempuan", "p", "female", "f", "wanita"]:
-            gender = "Perempuan"
-        else:
-            gender = "Laki-laki"
+        gender = "Perempuan" if raw_gender in ["perempuan", "p", "female", "f", "wanita"] else "Laki-laki"
 
         raw_status = str(info.get("status") or "Hidup").lower()
-        if raw_status in ["meninggal", "wafat", "deceased", "dead"] or info.get("meninggal") is True:
-            status = "Meninggal"
-        else:
-            status = "Hidup"
+        status = "Meninggal" if (raw_status in ["meninggal", "wafat", "deceased", "dead"] or info.get("meninggal") is True) else "Hidup"
 
         pasangan_id = info.get("pasangan_id") or info.get("spouse_id") or info.get("partner_id")
 
@@ -104,9 +152,7 @@ def normalize_data(raw_data):
             parent_ids = []
 
         try:
-            anak_ke = int(info.get("anak_ke", 1))
-            if anak_ke < 1:
-                anak_ke = 1
+            anak_ke = max(1, int(info.get("anak_ke", 1)))
         except (TypeError, ValueError):
             anak_ke = 1
 
@@ -120,7 +166,6 @@ def normalize_data(raw_data):
             "parent_ids": parent_ids,
             "anak_ke": anak_ke,
         }
-
     return normalized
 
 
@@ -129,8 +174,7 @@ def load_data():
         if os.path.exists(DATA_FILE):
             try:
                 with open(DATA_FILE, "r", encoding="utf-8") as f:
-                    raw = json.load(f)
-                st.session_state.keluarga = normalize_data(raw)
+                    st.session_state.keluarga = normalize_data(json.load(f))
             except Exception:
                 st.session_state.keluarga = {}
         else:
@@ -138,28 +182,30 @@ def load_data():
 
 
 def save_data():
+    json_str = json.dumps(st.session_state.keluarga, ensure_ascii=False, indent=2)
     try:
         with open(DATA_FILE, "w", encoding="utf-8") as f:
-            json.dump(st.session_state.keluarga, f, ensure_ascii=False, indent=2)
+            f.write(json_str)
     except Exception:
         pass
+    if is_github_sync_configured():
+        ok, msg = sync_to_github(json_str)
+        if not ok:
+            st.toast(f"⚠️ Gagal sinkron ke GitHub: {msg}")
 
 
 def set_pasangan(id_a, id_b_baru):
-    """Mengatur hubungan pasangan dua arah secara aman."""
     data = st.session_state.keluarga
     if id_a not in data:
         return
-
     id_b_lama = data[id_a].get("pasangan_id")
     if id_b_lama and id_b_lama in data:
         data[id_b_lama]["pasangan_id"] = None
 
     if id_b_baru and id_b_baru in data and id_b_baru != id_a:
-        pasangan_lama_target = data[id_b_baru].get("pasangan_id")
-        if pasangan_lama_target and pasangan_lama_target in data:
-            data[pasangan_lama_target]["pasangan_id"] = None
-
+        pas_lama_target = data[id_b_baru].get("pasangan_id")
+        if pas_lama_target and pas_lama_target in data:
+            data[pas_lama_target]["pasangan_id"] = None
         data[id_a]["pasangan_id"] = id_b_baru
         data[id_b_baru]["pasangan_id"] = id_a
     else:
@@ -167,11 +213,10 @@ def set_pasangan(id_a, id_b_baru):
 
 
 def get_opsi_orang_tua(exclude_id=None):
-    """Menghasilkan daftar pilihan orang tua: diutamakan pasangan menikah."""
     data = st.session_state.keluarga
     opsi = {"-- Tidak Ada (Akar Keluarga) --": []}
-
     pasangan_tercatat = set()
+
     for pid, info in data.items():
         pas_id = info.get("pasangan_id")
         if pas_id and pas_id in data:
@@ -181,24 +226,19 @@ def get_opsi_orang_tua(exclude_id=None):
             if kunci_pair not in pasangan_tercatat:
                 pasangan_tercatat.add(kunci_pair)
                 id_1, id_2 = kunci_pair
-                nama_1 = data[id_1].get("nama", "Tanpa Nama")
-                nama_2 = data[id_2].get("nama", "Tanpa Nama")
-                label = f"Pasangan: {nama_1} ❤️ {nama_2}"
-                opsi[label] = [id_1, id_2]
+                opsi[f"Pasangan: {data[id_1].get('nama', 'Tanpa Nama')} ❤️ {data[id_2].get('nama', 'Tanpa Nama')}"] = [id_1, id_2]
 
     for pid, info in data.items():
         if pid == exclude_id:
             continue
         pas_id = info.get("pasangan_id")
         if not pas_id or pas_id not in data:
-            label = f"Tunggal: {info.get('nama', 'Tanpa Nama')}"
-            opsi[label] = [pid]
+            opsi[f"Tunggal: {info.get('nama', 'Tanpa Nama')}"] = [pid]
 
     return opsi
 
 
 def cari_label_orang_tua_saat_ini(parent_ids, opsi_dict):
-    """Mencocokkan parent_ids yang tersimpan dengan label dropdown."""
     if not parent_ids:
         return "-- Tidak Ada (Akar Keluarga) --"
     target = set(parent_ids)
@@ -208,206 +248,230 @@ def cari_label_orang_tua_saat_ini(parent_ids, opsi_dict):
     return "-- Tidak Ada (Akar Keluarga) --"
 
 
+class TreeUnit:
+    def __init__(self, primary_id, spouse_id=None):
+        self.primary_id = primary_id
+        self.spouse_id = spouse_id
+        self.children = []
+        self.subtree_w = 0
+        self.primary_x = 0
+        self.spouse_x = 0
+        self.anchor_x = 0
+        self.y = 0
+
+
 def buat_grafik_silsilah_svg():
     data = st.session_state.keluarga
-    dot = graphviz.Digraph(format="svg")
-    dot.attr(rankdir="TB", splines="ortho", nodesep="0.75", ranksep="0.75", newrank="true")
-    dot.attr("node", shape="plaintext", fontname="Helvetica", fontsize="11")
+    NODE_W = 155
+    COUPLE_GAP = 36
+    SIBLING_GAP = 28
+    LEVEL_H = 200
+    AVATAR_SIZE = 76
+    AVATAR_R = AVATAR_SIZE / 2
+    MARGIN = 40
 
-    # 1. Node Anggota (Foto Lingkaran + Nama + TTL)
-    for pid, info in data.items():
-        nama = info.get("nama", "Tanpa Nama")
-        ttl = info.get("ttl", "").strip()
+    placed = set()
+
+    def get_children_ids(p1, p2=None):
+        parent_set = {p1} | ({p2} if p2 else set())
+        kids = []
+        for cid, info in data.items():
+            if cid in placed:
+                continue
+            pids = [p for p in info.get("parent_ids", []) if p in data]
+            if any(p in parent_set for p in pids):
+                kids.append(cid)
+        kids.sort(key=lambda cid: (data[cid].get("anak_ke", 1), data[cid].get("nama", "").lower()))
+        return kids
+
+    def build_unit(pid):
+        placed.add(pid)
+        pas_id = data[pid].get("pasangan_id")
+        spouse_id = None
+        if pas_id and pas_id in data and pas_id not in placed:
+            pas_parents = [p for p in data[pas_id].get("parent_ids", []) if p in data]
+            if not pas_parents:
+                spouse_id = pas_id
+                placed.add(pas_id)
+
+        unit = TreeUnit(pid, spouse_id)
+        for cid in get_children_ids(pid, spouse_id):
+            if cid not in placed:
+                unit.children.append(build_unit(cid))
+        return unit
+
+    roots = []
+    root_candidates = [pid for pid, info in data.items() if not [p for p in info.get("parent_ids", []) if p in data]]
+    root_candidates.sort(key=lambda pid: (data[pid].get("anak_ke", 1), data[pid].get("nama", "").lower()))
+    for pid in root_candidates:
+        if pid not in placed:
+            pas_id = data[pid].get("pasangan_id")
+            if pas_id and pas_id in data and [p for p in data[pas_id].get("parent_ids", []) if p in data]:
+                continue
+            roots.append(build_unit(pid))
+
+    for pid in data:
+        if pid not in placed:
+            roots.append(build_unit(pid))
+
+    def compute_width(unit):
+        own_w = NODE_W if not unit.spouse_id else (NODE_W * 2 + COUPLE_GAP)
+        if not unit.children:
+            unit.subtree_w = own_w
+        else:
+            for c in unit.children:
+                compute_width(c)
+            children_w = sum(c.subtree_w for c in unit.children) + SIBLING_GAP * (len(unit.children) - 1)
+            unit.subtree_w = max(own_w, children_w)
+
+    max_level = [0]
+
+    def assign_pos(unit, left_x, level):
+        max_level[0] = max(max_level[0], level)
+        center_x = left_x + unit.subtree_w / 2
+        unit.y = MARGIN + level * LEVEL_H
+        unit.anchor_x = center_x
+
+        if unit.spouse_id:
+            offset = (NODE_W + COUPLE_GAP) / 2
+            unit.primary_x = center_x - offset
+            unit.spouse_x = center_x + offset
+        else:
+            unit.primary_x = center_x
+
+        if unit.children:
+            children_w = sum(c.subtree_w for c in unit.children) + SIBLING_GAP * (len(unit.children) - 1)
+            cur_x = center_x - children_w / 2
+            for c in unit.children:
+                assign_pos(c, cur_x, level + 1)
+                cur_x += c.subtree_w + SIBLING_GAP
+
+    total_w = 0
+    for r in roots:
+        compute_width(r)
+        assign_pos(r, MARGIN + total_w, 0)
+        total_w += r.subtree_w + SIBLING_GAP * 2
+
+    svg_w = max(500, total_w + MARGIN * 2 - SIBLING_GAP * 2)
+    svg_h = max(350, MARGIN * 2 + (max_level[0] + 1) * LEVEL_H)
+
+    lines = []
+    nodes_svg = []
+
+    def render_person(pid, cx, cy):
+        info = data[pid]
+        nama = html.escape(info.get("nama", "Tanpa Nama"))
+        ttl = html.escape(info.get("ttl", "").strip())
         gender = info.get("gender", "Laki-laki")
         status = info.get("status", "Hidup")
-        foto_input = info.get("foto")
-
-        avatar_path = process_avatar(foto_input, gender=gender, status=status, pid=pid)
-
         ikon = "♂" if gender == "Laki-laki" else "♀"
         color_text = "#0D47A1" if gender == "Laki-laki" else "#880E4F"
         if status == "Meninggal":
             color_text = "#546E7A" if gender == "Laki-laki" else "#6D4C57"
 
-        if ttl:
-            ttl_html = f'<TR><TD ALIGN="CENTER"><FONT POINT-SIZE="9" COLOR="#555555">{ttl}</FONT></TD></TR>'
-        else:
-            ttl_html = ""
+        foto_val = info.get("foto", "")
+        if not (isinstance(foto_val, str) and foto_val.startswith("data:image")):
+            foto_val = process_avatar_b64(foto_val, gender=gender, status=status)
 
-        label_html = f"""<
-        <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="1">
-          <TR><TD ALIGN="CENTER"><IMG SRC="{avatar_path}"/></TD></TR>
-          <TR><TD ALIGN="CENTER"><B><FONT COLOR="{color_text}">{ikon} {nama}</FONT></B></TD></TR>
-          {ttl_html}
-        </TABLE>
-        >"""
-
-        dot.node(pid, label=label_html)
-
-    # 2. Garis Pernikahan Sejajar Horizontal (Pasangan)
-    marriage_nodes = {}
-    pasangan_tergambar = set()
-
-    for pid, info in data.items():
-        pas_id = info.get("pasangan_id")
-        if pas_id and pas_id in data:
-            kunci_pair = tuple(sorted([pid, pas_id]))
-            if kunci_pair not in pasangan_tergambar:
-                pasangan_tergambar.add(kunci_pair)
-                id_1, id_2 = kunci_pair
-                m_id = f"m_{id_1}_{id_2}"
-                marriage_nodes[kunci_pair] = m_id
-
-                with dot.subgraph() as s:
-                    s.attr(rank="same")
-                    s.node(id_1)
-                    s.node(
-                        m_id,
-                        label="",
-                        shape="circle",
-                        width="0.14",
-                        height="0.14",
-                        fixedsize="true",
-                        style="filled",
-                        fillcolor="#E91E63",
-                        color="#E91E63",
-                    )
-                    s.node(id_2)
-
-                dot.edge(id_1, m_id, dir="none", color="#E91E63", penwidth="2.2")
-                dot.edge(m_id, id_2, dir="none", color="#E91E63", penwidth="2.2")
-
-    # 3. Kelompokkan Anak Berdasarkan Orang Tua
-    children_by_source = {}
-    for pid, info in data.items():
-        parent_ids = [p for p in info.get("parent_ids", []) if p in data]
-        if not parent_ids:
-            continue
-
-        if len(parent_ids) >= 2:
-            kunci_pair = tuple(sorted(parent_ids[:2]))
-            if kunci_pair in marriage_nodes:
-                source_id = marriage_nodes[kunci_pair]
-                children_by_source.setdefault(source_id, []).append(pid)
-            else:
-                for p in parent_ids[:2]:
-                    children_by_source.setdefault(p, []).append(pid)
-        else:
-            p = parent_ids[0]
-            pas_p = data[p].get("pasangan_id")
-            if pas_p and pas_p in data:
-                kunci_pair = tuple(sorted([p, pas_p]))
-                source_id = marriage_nodes.get(kunci_pair, p)
-                children_by_source.setdefault(source_id, []).append(pid)
-            else:
-                children_by_source.setdefault(p, []).append(pid)
-
-    # 4. Garis Hubung Anak (1 Anak vs >1 Anak):
-    for source_id, child_ids in children_by_source.items():
-        child_ids_sorted = sorted(
-            child_ids,
-            key=lambda cid: (data[cid].get("anak_ke", 1), data[cid].get("nama", "").lower()),
+        nodes_svg.append(
+            f'<image href="{foto_val}" x="{cx - AVATAR_R}" y="{cy}" width="{AVATAR_SIZE}" height="{AVATAR_SIZE}" />'
         )
+        nodes_svg.append(
+            f'<text x="{cx}" y="{cy + AVATAR_SIZE + 18}" text-anchor="middle" '
+            f'font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="{color_text}">'
+            f'{ikon} {nama}</text>'
+        )
+        if ttl:
+            nodes_svg.append(
+                f'<text x="{cx}" y="{cy + AVATAR_SIZE + 35}" text-anchor="middle" '
+                f'font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#555555">{ttl}</text>'
+            )
 
-        if len(child_ids_sorted) == 1:
-            # Anak Tunggal: 1 Garis Vertikal Langsung
-            cid = child_ids_sorted[0]
-            dot.edge(source_id, cid, dir="none", color="#455A64", penwidth="1.8")
+    def render_unit(unit):
+        render_person(unit.primary_id, unit.primary_x, unit.y)
+        if unit.spouse_id:
+            render_person(unit.spouse_id, unit.spouse_x, unit.y)
+            my = unit.y + AVATAR_R
+            lines.append(
+                f'<line x1="{unit.primary_x + AVATAR_R}" y1="{my}" x2="{unit.spouse_x - AVATAR_R}" y2="{my}" '
+                f'stroke="#E91E63" stroke-width="2.5" />'
+            )
+            lines.append(f'<circle cx="{unit.anchor_x}" cy="{my}" r="5" fill="#E91E63" />')
+            start_y = my
         else:
-            # >1 Anak: 1 Garis Vertikal -> Garis Horizontal Bus -> Garis Vertikal ke tiap Anak
-            bus_id = f"bus_{source_id}"
-            dot.node(bus_id, label="", shape="point", width="0.01", height="0.01")
-            dot.edge(source_id, bus_id, dir="none", color="#455A64", penwidth="1.8")
+            start_y = unit.y + AVATAR_SIZE + (44 if data[unit.primary_id].get("ttl", "").strip() else 26)
 
-            for cid in child_ids_sorted:
-                dot.edge(bus_id, cid, dir="none", color="#455A64", penwidth="1.8")
+        if unit.children:
+            bus_y = unit.y + LEVEL_H - 32
+            child_xs = [c.primary_x for c in unit.children]
+            if len(unit.children) == 1 and abs(unit.anchor_x - child_xs[0]) < 1:
+                lines.append(
+                    f'<line x1="{unit.anchor_x}" y1="{start_y}" x2="{child_xs[0]}" y2="{unit.children[0].y}" '
+                    f'stroke="#455A64" stroke-width="2" />'
+                )
+            else:
+                # 1 garis vertikal turun dari orang tua
+                lines.append(
+                    f'<line x1="{unit.anchor_x}" y1="{start_y}" x2="{unit.anchor_x}" y2="{bus_y}" '
+                    f'stroke="#455A64" stroke-width="2" />'
+                )
+                # 1 garis horizontal lurus tunggal untuk semua anak
+                hx1 = min(min(child_xs), unit.anchor_x)
+                hx2 = max(max(child_xs), unit.anchor_x)
+                lines.append(
+                    f'<line x1="{hx1}" y1="{bus_y}" x2="{hx2}" y2="{bus_y}" stroke="#455A64" stroke-width="2" />'
+                )
+                # 1 garis vertikal turun ke masing-masing anak
+                for c in unit.children:
+                    lines.append(
+                        f'<line x1="{c.primary_x}" y1="{bus_y}" x2="{c.primary_x}" y2="{c.y}" '
+                        f'stroke="#455A64" stroke-width="2" />'
+                    )
 
-            with dot.subgraph() as s:
-                s.attr(rank="same")
-                for cid in child_ids_sorted:
-                    s.node(cid)
-                for i in range(len(child_ids_sorted) - 1):
-                    s.edge(child_ids_sorted[i], child_ids_sorted[i + 1], style="invis")
+            for c in unit.children:
+                render_unit(c)
 
-    svg_data = dot.pipe(format="svg").decode("utf-8")
-    return svg_data
+    for r in roots:
+        render_unit(r)
+
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{svg_w}" height="{svg_h}" '
+        f'viewBox="0 0 {svg_w} {svg_h}">'
+        + "\n".join(lines)
+        + "\n"
+        + "\n".join(nodes_svg)
+        + "</svg>"
+    )
 
 
 def display_interactive_family_tree(svg_code):
-    """Menampilkan grafik silsilah interaktif (Zoom In/Out + Drag/Pan)."""
     html_code = f"""
     <!DOCTYPE html>
     <html>
     <head>
       <meta charset="utf-8">
       <style>
-        body {{
-          margin: 0;
-          padding: 0;
-          overflow: hidden;
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-          user-select: none;
-        }}
+        body {{ margin: 0; padding: 0; overflow: hidden; font-family: sans-serif; user-select: none; }}
         #canvas-container {{
-          width: 100%;
-          height: 640px;
-          border: 1px solid #d0d7de;
-          border-radius: 12px;
-          overflow: hidden;
-          position: relative;
-          background-color: #fafbfc;
-          cursor: grab;
-          box-shadow: inset 0 0 10px rgba(0,0,0,0.03);
+          width: 100%; height: 640px; border: 1px solid #d0d7de; border-radius: 12px;
+          overflow: hidden; position: relative; background-color: #fafbfc; cursor: grab;
         }}
-        #canvas-container:active {{
-          cursor: grabbing;
-        }}
+        #canvas-container:active {{ cursor: grabbing; }}
         #controls {{
-          position: absolute;
-          top: 14px;
-          right: 14px;
-          z-index: 1000;
-          display: flex;
-          gap: 6px;
-          background: rgba(255, 255, 255, 0.95);
-          padding: 6px 8px;
-          border-radius: 8px;
-          box-shadow: 0 4px 14px rgba(0,0,0,0.12);
-          border: 1px solid #e1e4e8;
+          position: absolute; top: 14px; right: 14px; z-index: 1000; display: flex; gap: 6px;
+          background: rgba(255, 255, 255, 0.95); padding: 6px 8px; border-radius: 8px;
+          box-shadow: 0 4px 14px rgba(0,0,0,0.12); border: 1px solid #e1e4e8;
         }}
         .btn {{
-          padding: 6px 12px;
-          cursor: pointer;
-          border: 1px solid #d0d7de;
-          border-radius: 6px;
-          background: #ffffff;
-          font-weight: 600;
-          font-size: 13px;
-          color: #24292e;
-          display: flex;
-          align-items: center;
-          gap: 4px;
-          transition: all 0.15s ease;
+          padding: 6px 12px; cursor: pointer; border: 1px solid #d0d7de; border-radius: 6px;
+          background: #fff; font-weight: 600; font-size: 13px; color: #24292e;
         }}
-        .btn:hover {{
-          background: #f3f4f6;
-          border-color: #0969da;
-          color: #0969da;
-        }}
+        .btn:hover {{ background: #f3f4f6; border-color: #0969da; color: #0969da; }}
         #viewport {{
-          width: 100%;
-          height: 100%;
-          transform-origin: 0 0;
-          display: flex;
-          align-items: center;
-          justify-content: center;
+          width: 100%; height: 100%; transform-origin: 0 0;
+          display: flex; align-items: center; justify-content: center;
         }}
-        svg {{
-          max-width: none !important;
-          max-height: none !important;
-          width: auto !important;
-          height: auto !important;
-        }}
+        svg {{ flex-shrink: 0; }}
       </style>
     </head>
     <body>
@@ -417,77 +481,39 @@ def display_interactive_family_tree(svg_code):
           <button class="btn" onclick="zoomOut()">🔍➖ Zoom Out</button>
           <button class="btn" onclick="resetZoom()">🔄 Reset</button>
         </div>
-        <div id="viewport">
-          {svg_code}
-        </div>
+        <div id="viewport">{svg_code}</div>
       </div>
-
       <script>
         const container = document.getElementById('canvas-container');
         const viewport = document.getElementById('viewport');
-
-        let scale = 1;
-        let pointX = 0;
-        let pointY = 0;
-        let isDragging = false;
-        let startX = 0;
-        let startY = 0;
+        let scale = 1, pointX = 0, pointY = 0, isDragging = false, startX = 0, startY = 0;
 
         function setTransform() {{
           viewport.style.transform = `translate(${{pointX}}px, ${{pointY}}px) scale(${{scale}})`;
         }}
-
-        function zoomIn() {{
-          scale *= 1.25;
-          setTransform();
-        }}
-
-        function zoomOut() {{
-          scale /= 1.25;
-          setTransform();
-        }}
-
-        function resetZoom() {{
-          scale = 1;
-          pointX = 0;
-          pointY = 0;
-          setTransform();
-        }}
+        function zoomIn() {{ scale *= 1.25; setTransform(); }}
+        function zoomOut() {{ scale /= 1.25; setTransform(); }}
+        function resetZoom() {{ scale = 1; pointX = 0; pointY = 0; setTransform(); }}
 
         container.addEventListener('mousedown', (e) => {{
           if (e.target.closest('#controls')) return;
-          isDragging = true;
-          startX = e.clientX - pointX;
-          startY = e.clientY - pointY;
+          isDragging = true; startX = e.clientX - pointX; startY = e.clientY - pointY;
         }});
-
-        window.addEventListener('mouseup', () => {{
-          isDragging = false;
-        }});
-
+        window.addEventListener('mouseup', () => {{ isDragging = false; }});
         container.addEventListener('mousemove', (e) => {{
           if (!isDragging) return;
-          e.preventDefault();
-          pointX = e.clientX - startX;
-          pointY = e.clientY - startY;
-          setTransform();
+          e.preventDefault(); pointX = e.clientX - startX; pointY = e.clientY - startY; setTransform();
         }});
-
         container.addEventListener('wheel', (e) => {{
           e.preventDefault();
           const rect = container.getBoundingClientRect();
-          const mouseX = e.clientX - rect.left;
-          const mouseY = e.clientY - rect.top;
-
+          const mouseX = e.clientX - rect.left, mouseY = e.clientY - rect.top;
           const delta = (e.deltaY < 0) ? 1.15 : 0.85;
           const newScale = scale * delta;
-
           if (newScale < 0.15 || newScale > 6) return;
-
           pointX = mouseX - (mouseX - pointX) * delta;
           pointY = mouseY - (mouseY - pointY) * delta;
-          scale = newScale;
-          setTransform();
+          scale = newScale; setTransform();
         }}, {{ passive: false }});
       </script>
     </body>
@@ -502,8 +528,13 @@ data = st.session_state.keluarga
 
 st.title("🌳 Pohon Silsilah Keluarga")
 
-# --- SIDEBAR: TAMBAH & EDIT ---
+# --- SIDEBAR: TAMBAH, EDIT & SIMPAN PERMANEN ---
 with st.sidebar:
+    if is_github_sync_configured():
+        st.success("☁️ Auto-Save GitHub Aktif (Data tersimpan permanen)")
+    else:
+        st.info("💾 Mode Simpan Lokal — gunakan Backup/Secrets agar permanen")
+
     tab_tambah, tab_edit = st.tabs(["➕ Tambah Anggota", "✏️ Edit / Hapus"])
 
     with tab_tambah:
@@ -531,16 +562,16 @@ with st.sidebar:
                     st.error("Nama tidak boleh kosong!")
                 else:
                     new_id = f"p_{uuid.uuid4().hex[:8]}"
-                    foto_path = ""
+                    foto_b64 = ""
                     if foto_file:
-                        foto_path = process_avatar(foto_file, gender=gender_baru, status=status_baru, pid=new_id)
+                        foto_b64 = process_avatar_b64(foto_file, gender=gender_baru, status=status_baru)
 
                     data[new_id] = {
                         "nama": nama_baru.strip(),
                         "ttl": ttl_baru.strip(),
                         "gender": gender_baru,
                         "status": status_baru,
-                        "foto": foto_path,
+                        "foto": foto_b64,
                         "pasangan_id": None,
                         "parent_ids": opsi_ortu[pilihan_ortu],
                         "anak_ke": int(anak_ke_baru),
@@ -623,8 +654,12 @@ with st.sidebar:
                         data[edit_id]["anak_ke"] = int(edit_anak_ke)
 
                         if edit_foto_file:
-                            data[edit_id]["foto"] = process_avatar(
-                                edit_foto_file, gender=edit_gender, status=edit_status, pid=edit_id
+                            data[edit_id]["foto"] = process_avatar_b64(
+                                edit_foto_file, gender=edit_gender, status=edit_status
+                            )
+                        elif data[edit_id].get("foto"):
+                            data[edit_id]["foto"] = process_avatar_b64(
+                                data[edit_id]["foto"], gender=edit_gender, status=edit_status
                             )
 
                         set_pasangan(edit_id, opsi_pas_edit[edit_pasangan])
@@ -641,6 +676,26 @@ with st.sidebar:
                     save_data()
                     st.warning("Anggota telah dihapus.")
                     st.rerun()
+
+    with st.expander("💾 Backup & Restore Data"):
+        if data:
+            st.download_button(
+                "⬇️ Download Backup (.json)",
+                data=json.dumps(data, ensure_ascii=False, indent=2),
+                file_name="data_keluarga.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+        uploaded_json = st.file_uploader("⬆️ Restore dari Backup (.json)", type=["json"])
+        if uploaded_json and st.button("Muat Data Backup", use_container_width=True):
+            try:
+                loaded = normalize_data(json.load(uploaded_json))
+                st.session_state.keluarga = loaded
+                save_data()
+                st.success("Data berhasil dipulihkan!")
+                st.rerun()
+            except Exception as e:
+                st.error(f"File tidak valid: {e}")
 
 # --- AREA UTAMA: GRAFIK SILSILAH ---
 if not data:
