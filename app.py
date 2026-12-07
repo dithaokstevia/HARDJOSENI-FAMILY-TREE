@@ -43,7 +43,6 @@ if menu == "Tambah Anggota":
         status_nikah = st.radio("Status Pernikahan", ["Belum Menikah", "Sudah Menikah"], horizontal=True)
         nama_pasangan = ""
         if status_nikah == "Sudah Menikah":
-            # Bisa memilih dari daftar yang ada atau mengetik baru
             daftar_pasangan = ["Ketik Nama Baru..."] + list(data_keluarga.keys())
             pilihan_pasangan = st.selectbox("Pilih Suami / Istri (jika sudah ada di sistem)", daftar_pasangan)
             if pilihan_pasangan == "Ketik Nama Baru...":
@@ -109,32 +108,31 @@ elif menu == "Lihat Pohon Silsilah":
         
         st.write("---")
         
-        # Membuat Diagram Graphviz
         graph = graphviz.Digraph()
         graph.attr(rankdir='TB', spline='ortho')
         
         # 1. Gambar Wadah Nama (Nodes)
         for nama, detail in data_keluarga.items():
-            # Penentuan Warna Berdasarkan Gender & Status Keberadaan
-            if detail["status_hidup"] == "Meninggal":
-                # Warna Abu-abu / Pudar jika Meninggal
+            # Menggunakan .get() aman dari KeyError untuk data lama
+            status_hdp = detail.get("status_hidup", "Hidup")
+            gndr = detail.get("gender", "Laki-laki")
+            
+            if status_hdp == "Meninggal":
                 bg_color = "#E0E0E0"
                 font_color = "#757575"
                 border_color = "#9E9E9E"
                 style_node = "filled,dashed"
             else:
-                # Warna Cerah / Jelas jika Masih Hidup
-                if detail["gender"] == "Laki-laki":
-                    bg_color = "#BBDEFB"  # Biru Muda Segar
+                if gndr == "Laki-laki":
+                    bg_color = "#BBDEFB"  # Biru Muda
                     font_color = "#0D47A1" # Biru Tua
                     border_color = "#1976D2"
                 else:
-                    bg_color = "#F8BBD0"  # Pink Muda Segar
-                    font_color = "#880E4F" # Pink Tua/Merah Marun
+                    bg_color = "#F8BBD0"  # Pink Muda
+                    font_color = "#880E4F" # Pink Tua
                     border_color = "#C2185B"
                 style_node = "filled"
             
-            # Hanya Menampilkan NAMA SAJA di dalam wadah
             graph.node(
                 nama, 
                 label=nama, 
@@ -172,12 +170,11 @@ elif menu == "Lihat Pohon Silsilah":
                     )
                     pasangan_tergambar.add(edge_pair)
                 
-        # Tampilkan Diagram
         st.graphviz_chart(graph, use_container_width=True)
         
         st.write("---")
         
-        # 4. KARTU DETAIL ANGGOTA (Bila Nama Dipilih)
+        # 3. KARTU DETAIL ANGGOTA
         st.subheader("🔍 Detail Keterangan Anggota")
         
         pilihan_detail = st.selectbox("Pilih nama anggota keluarga untuk melihat keterangan lengkap:", ["-- Pilih Nama --"] + list(data_keluarga.keys()))
@@ -185,7 +182,6 @@ elif menu == "Lihat Pohon Silsilah":
         if pilihan_detail != "-- Pilih Nama --":
             info = data_keluarga[pilihan_detail]
             
-            # Tampilan Kartu Detail
             with st.expander(f"📌 Kartu Informasi: {pilihan_detail}", expanded=True):
                 c1, c2 = st.columns(2)
                 with c1:
@@ -194,9 +190,9 @@ elif menu == "Lihat Pohon Silsilah":
                     st.write(f"**Tempat, Tgl Lahir:** {info.get('tempat_lahir', '-')}, {info.get('tgl_lahir', '-')}")
                     st.write(f"**Anak Dari:** {info.get('orang_tua') if info.get('orang_tua') else 'Generasi Pertama / Tidak Terdaftar'}")
                 with c2:
-                    st.write(f"**Status Keberadaan:** {info.get('status_hidup')}")
+                    st.write(f"**Status Keberadaan:** {info.get('status_hidup', '-')}")
                     if info.get('status_hidup') == "Meninggal":
                         st.write(f"**Tanggal Meninggal:** {info.get('tgl_meninggal', '-')}")
-                    st.write(f"**Status Pernikahan:** {info.get('status_nikah')}")
+                    st.write(f"**Status Pernikahan:** {info.get('status_nikah', '-')}")
                     if info.get('status_nikah') == "Sudah Menikah":
                         st.write(f"**Nama Suami/Istri:** {info.get('nama_pasangan', '-')}")
