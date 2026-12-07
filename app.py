@@ -150,6 +150,9 @@ def normalize_data(raw_data):
         )
 
         pasangan_id = info.get("pasangan_id") or info.get("spouse_id") or info.get("partner_id")
+        tanggal_nikah = str(
+            info.get("tanggal_nikah") or info.get("tgl_nikah") or info.get("marriage_date") or ""
+        ).strip()
 
         if isinstance(info.get("parent_ids"), list):
             parent_ids = info["parent_ids"]
@@ -170,6 +173,7 @@ def normalize_data(raw_data):
             "status": status,
             "foto": foto,
             "pasangan_id": pasangan_id,
+            "tanggal_nikah": tanggal_nikah if pasangan_id else "",
             "parent_ids": parent_ids,
             "anak_ke": anak_ke,
         }
@@ -201,22 +205,37 @@ def save_data():
             st.toast(f"⚠️ Gagal sinkron ke GitHub: {msg}")
 
 
-def set_pasangan(id_a, id_b_baru):
+def set_pasangan(id_a, id_b_baru, tanggal_nikah=None):
     data = st.session_state.keluarga
     if id_a not in data:
         return
     id_b_lama = data[id_a].get("pasangan_id")
-    if id_b_lama and id_b_lama in data:
+    if id_b_lama and id_b_lama in data and id_b_lama != id_b_baru:
         data[id_b_lama]["pasangan_id"] = None
+        data[id_b_lama]["tanggal_nikah"] = ""
 
     if id_b_baru and id_b_baru in data and id_b_baru != id_a:
         pas_lama_target = data[id_b_baru].get("pasangan_id")
-        if pas_lama_target and pas_lama_target in data:
+        if pas_lama_target and pas_lama_target in data and pas_lama_target != id_a:
             data[pas_lama_target]["pasangan_id"] = None
+            data[pas_lama_target]["tanggal_nikah"] = ""
         data[id_a]["pasangan_id"] = id_b_baru
         data[id_b_baru]["pasangan_id"] = id_a
+        if tanggal_nikah is not None:
+            tgl_clean = str(tanggal_nikah).strip()
+            data[id_a]["tanggal_nikah"] = tgl_clean
+            data[id_b_baru]["tanggal_nikah"] = tgl_clean
     else:
         data[id_a]["pasangan_id"] = None
+        data[id_a]["tanggal_nikah"] = ""
+
+
+def get_couple_marriage_date(data, id_a, id_b):
+    if not id_a or not id_b:
+        return ""
+    tgl_a = data.get(id_a, {}).get("tanggal_nikah", "").strip()
+    tgl_b = data.get(id_b, {}).get("tanggal_nikah", "").strip()
+    return tgl_a or tgl_b
 
 
 def get_opsi_orang_tua(exclude_id=None):
@@ -302,7 +321,7 @@ class TreeUnit:
 
 def build_tree_layout(data, filter_couple=None):
     NODE_W = 155
-    COUPLE_GAP = 36
+    COUPLE_GAP = 48
     SIBLING_GAP = 28
     LEVEL_H = 200
     AVATAR_SIZE = 76
@@ -630,9 +649,11 @@ def cek_hubungan_dua_orang(data, id_a, id_b):
     if data[id_a].get("pasangan_id") == id_b:
         peran_a = "Suami" if g_a == "Laki-laki" else "Istri"
         peran_b = "Suami" if g_b == "Laki-laki" else "Istri"
+        tgl_nikah = get_couple_marriage_date(data, id_a, id_b)
+        ket_nikah = f" *(menikah: {tgl_nikah})*" if tgl_nikah else ""
         return (
-            f"**{nama_a}** adalah **{peran_a}** dari **{nama_b}**.",
-            f"**{nama_b}** adalah **{peran_b}** dari **{nama_a}**.",
+            f"**{nama_a}** adalah **{peran_a}** dari **{nama_b}**{ket_nikah}.",
+            f"**{nama_b}** adalah **{peran_b}** dari **{nama_a}**{ket_nikah}.",
         )
 
     # 1. Hubungan darah langsung / leluhur bersama
@@ -800,6 +821,13 @@ def buat_grafik_silsilah_svg(data, roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, L
                 f'stroke="#E91E63" stroke-width="2.5" />'
             )
             lines.append(f'<circle cx="{unit.anchor_x}" cy="{my}" r="5" fill="#E91E63" />')
+            tgl_nikah = get_couple_marriage_date(data, unit.primary_id, unit.spouse_id)
+            if tgl_nikah:
+                nodes_svg.append(
+                    f'<text x="{unit.anchor_x}" y="{my - 11}" text-anchor="middle" '
+                    f'font-family="Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#AD1457">'
+                    f'💍 {html.escape(tgl_nikah)}</text>'
+                )
             start_y = my
         else:
             start_y = unit.y + AVATAR_SIZE + (44 if data[unit.primary_id].get("ttl", "").strip() else 26)
@@ -870,6 +898,7 @@ def export_all_formats(data, roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H
 
     font_name = get_font(13, bold=True)
     font_ttl = get_font(11, bold=False)
+    font_nikah = get_font(10, bold=True)
 
     def draw_person(pid, cx, cy):
         info = data[pid]
@@ -923,6 +952,15 @@ def export_all_formats(data, roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H
                 [unit.anchor_x * scale - r_px, my * scale - r_px, unit.anchor_x * scale + r_px, my * scale + r_px],
                 fill="#E91E63",
             )
+            tgl_nikah = get_couple_marriage_date(data, unit.primary_id, unit.spouse_id)
+            if tgl_nikah:
+                draw.text(
+                    (unit.anchor_x * scale, (my - 14) * scale),
+                    tgl_nikah,
+                    fill="#AD1457",
+                    font=font_nikah,
+                    anchor="mm",
+                )
             start_y = my
         else:
             start_y = unit.y + AVATAR_SIZE + (44 if data[unit.primary_id].get("ttl", "").strip() else 26)
@@ -1074,6 +1112,13 @@ with st.sidebar:
     tab_tambah, tab_edit = st.tabs(["➕ Tambah Anggota", "✏️ Edit / Hapus"])
 
     with tab_tambah:
+        daftar_calon_pasangan = {"-- Belum Menikah / Tidak Ada --": None}
+        for pid, info in sorted(data.items(), key=lambda x: x[1].get("nama", "").lower()):
+            nama_kandidat = info.get("nama", "Tanpa Nama")
+            if nama_kandidat in daftar_calon_pasangan:
+                nama_kandidat = f"{nama_kandidat} [{pid[-4:]}]"
+            daftar_calon_pasangan[nama_kandidat] = pid
+
         with st.form("form_tambah", clear_on_submit=True):
             nama_baru = st.text_input("Nama Lengkap*")
             ttl_baru = st.text_input("Tempat, Tanggal Lahir (TTL)", placeholder="Contoh: Jakarta, 12 Mei 1980")
@@ -1086,13 +1131,11 @@ with st.sidebar:
             pilihan_ortu = st.selectbox("Orang Tua (Pasangan)", list(opsi_ortu.keys()))
             anak_ke_baru = st.number_input("Anak ke-", min_value=1, step=1, value=1)
 
-            daftar_calon_pasangan = {"-- Belum Menikah / Tidak Ada --": None}
-            for pid, info in sorted(data.items(), key=lambda x: x[1].get("nama", "").lower()):
-                nama_kandidat = info.get("nama", "Tanpa Nama")
-                if nama_kandidat in daftar_calon_pasangan:
-                    nama_kandidat = f"{nama_kandidat} [{pid[-4:]}]"
-                daftar_calon_pasangan[nama_kandidat] = pid
             pilihan_pasangan = st.selectbox("Pasangan (Menikah dengan)", list(daftar_calon_pasangan.keys()))
+            tgl_nikah_baru = st.text_input(
+                "💍 Tanggal Pernikahan (isi jika sudah memilih pasangan)",
+                placeholder="Contoh: 17 Agustus 2010",
+            )
 
             submit_tambah = st.form_submit_button("Simpan Anggota", use_container_width=True)
 
@@ -1112,12 +1155,13 @@ with st.sidebar:
                         "status": status_baru,
                         "foto": foto_b64,
                         "pasangan_id": None,
+                        "tanggal_nikah": "",
                         "parent_ids": opsi_ortu[pilihan_ortu],
                         "anak_ke": int(anak_ke_baru),
                     }
                     pas_id = daftar_calon_pasangan[pilihan_pasangan]
                     if pas_id:
-                        set_pasangan(new_id, pas_id)
+                        set_pasangan(new_id, pas_id, tanggal_nikah=tgl_nikah_baru)
 
                     save_data()
                     st.success(f"**{nama_baru}** berhasil ditambahkan!")
@@ -1182,6 +1226,14 @@ with st.sidebar:
                 idx_pas = list_pas_keys.index(label_pas_awal) if label_pas_awal in list_pas_keys else 0
                 edit_pasangan = st.selectbox("Pasangan (Menikah dengan)", list_pas_keys, index=idx_pas)
 
+                pas_saat_ini = info_saat_ini.get("pasangan_id")
+                tgl_nikah_awal = get_couple_marriage_date(data, edit_id, pas_saat_ini) if pas_saat_ini else ""
+                edit_tgl_nikah = st.text_input(
+                    "💍 Tanggal Pernikahan (isi jika memiliki pasangan)",
+                    value=tgl_nikah_awal,
+                    placeholder="Contoh: 17 Agustus 2010",
+                )
+
                 col1, col2 = st.columns(2)
                 simpan_edit = col1.form_submit_button("💾 Simpan", use_container_width=True)
                 hapus_anggota = col2.form_submit_button("🗑️ Hapus", use_container_width=True)
@@ -1206,7 +1258,8 @@ with st.sidebar:
                                 data[edit_id]["foto"], gender=edit_gender, status=edit_status
                             )
 
-                        set_pasangan(edit_id, opsi_pas_edit[edit_pasangan])
+                        pas_baru_id = opsi_pas_edit[edit_pasangan]
+                        set_pasangan(edit_id, pas_baru_id, tanggal_nikah=edit_tgl_nikah if pas_baru_id else "")
                         save_data()
                         st.success("Perubahan disimpan!")
                         st.rerun()
@@ -1418,7 +1471,9 @@ else:
         else:
             st.markdown(f"**Daftar Pasangan ({len(pairs)} pasangan):**")
             for id_1, id_2 in pairs:
-                st.markdown(f"- {format_nama_gender(id_1)} ❤️ {format_nama_gender(id_2)}")
+                tgl_nikah = get_couple_marriage_date(data, id_1, id_2)
+                ket = f" *(Menikah: {tgl_nikah})*" if tgl_nikah else ""
+                st.markdown(f"- {format_nama_gender(id_1)} ❤️ {format_nama_gender(id_2)}{ket}")
 
     # --- FITUR CEK HUBUNGAN ANTAR 2 ANGGOTA ---
     st.divider()
