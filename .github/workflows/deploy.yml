@@ -18,4 +18,4 @@ jobs:
       - name: Push to hub
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: git push --force https://<USERNAME_HF>:$HF_TOKEN@huggingface.co/spaces/<USERNAME_HF>/<NAMA_SPACE> main
+        run: git push --force https://<dithaokstevia_HF>:$HF_TOKEN@huggingface.co/spaces/<dithaokstevia_HF>/<HARDJOSENI-FAMILY-TREE_SPACE> main
