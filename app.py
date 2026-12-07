@@ -29,6 +29,7 @@ def normalize_data(raw_data):
             continue
 
         nama = info.get("nama") or info.get("name") or "Tanpa Nama"
+        ttl = info.get("ttl") or info.get("tempat_tanggal_lahir") or info.get("birth") or ""
 
         raw_gender = str(info.get("gender") or info.get("jenis_kelamin") or "Laki-laki").lower()
         if raw_gender in ["perempuan", "p", "female", "f", "wanita"]:
@@ -51,12 +52,21 @@ def normalize_data(raw_data):
         else:
             parent_ids = []
 
+        try:
+            anak_ke = int(info.get("anak_ke", 1))
+            if anak_ke < 1:
+                anak_ke = 1
+        except (TypeError, ValueError):
+            anak_ke = 1
+
         normalized[pid] = {
             "nama": nama,
+            "ttl": ttl,
             "gender": gender,
             "status": status,
             "pasangan_id": pasangan_id,
             "parent_ids": parent_ids,
+            "anak_ke": anak_ke,
         }
 
     return normalized
@@ -118,7 +128,7 @@ def get_opsi_orang_tua(exclude_id=None):
             kunci_pair = tuple(sorted([pid, pas_id]))
             if kunci_pair not in pasangan_tercatat:
                 pasangan_tercatat.add(kunci_pair)
-                id_1, id_2 = kunci_pair[0], kunci_pair[1]
+                id_1, id_2 = kunci_pair
                 nama_1 = data[id_1].get("nama", "Tanpa Nama")
                 nama_2 = data[id_2].get("nama", "Tanpa Nama")
                 label = f"Pasangan: {nama_1} ❤️ {nama_2}"
@@ -163,18 +173,22 @@ def get_node_style(gender, status):
 def buat_grafik_silsilah():
     data = st.session_state.keluarga
     dot = graphviz.Digraph(format="svg")
-    dot.attr(rankdir="TB", splines="ortho", nodesep="0.6", ranksep="0.8")
+    dot.attr(rankdir="TB", splines="polyline", nodesep="0.55", ranksep="0.75")
     dot.attr("node", shape="box", style="filled,rounded", fontname="Helvetica", fontsize="11", margin="0.18,0.10")
 
     # 1. Gambar semua node anggota keluarga
     for pid, info in data.items():
         nama = info.get("nama", "Tanpa Nama")
+        ttl = info.get("ttl", "").strip()
         gender = info.get("gender", "Laki-laki")
         status = info.get("status", "Hidup")
         style = get_node_style(gender, status)
         ikon = "♂" if gender == "Laki-laki" else "♀"
-        ket_status = "" if status == "Hidup" else "\n(Meninggal)"
-        label = f"{ikon} {nama}{ket_status}"
+
+        if ttl:
+            label = f"{ikon} {nama}\n{ttl}"
+        else:
+            label = f"{ikon} {nama}"
 
         dot.node(
             pid,
@@ -183,6 +197,7 @@ def buat_grafik_silsilah():
             color=style["color"],
             fontcolor=style["fontcolor"],
             penwidth="2" if status == "Hidup" else "1.2",
+            ordering="out",
         )
 
     # 2. Gambar garis pernikahan & titik sambung tengah
@@ -192,7 +207,7 @@ def buat_grafik_silsilah():
         if pas_id and pas_id in data:
             kunci_pair = tuple(sorted([pid, pas_id]))
             if kunci_pair not in marriage_nodes:
-                id_1, id_2 = kunci_pair[0], kunci_pair[1]
+                id_1, id_2 = kunci_pair
                 m_id = f"m_{id_1}_{id_2}"
                 marriage_nodes[kunci_pair] = m_id
 
@@ -203,35 +218,52 @@ def buat_grafik_silsilah():
                         m_id,
                         label="",
                         shape="circle",
-                        width="0.18",
-                        height="0.18",
+                        width="0.16",
+                        height="0.16",
+                        fixedsize="true",
                         style="filled",
                         fillcolor="#E91E63",
                         color="#E91E63",
+                        ordering="out",
                     )
                     s.node(id_2)
 
                 dot.edge(id_1, m_id, dir="none", color="#E91E63", penwidth="2.2")
                 dot.edge(m_id, id_2, dir="none", color="#E91E63", penwidth="2.2")
 
-    # 3. Gambar garis orang tua -> anak
+    # 3. Kelompokkan anak berdasarkan sumber orang tua lalu urutkan berdasarkan "anak_ke"
+    children_by_source = {}
     for pid, info in data.items():
         parent_ids = [p for p in info.get("parent_ids", []) if p in data]
+        if not parent_ids:
+            continue
+
         if len(parent_ids) >= 2:
             kunci_pair = tuple(sorted(parent_ids[:2]))
             if kunci_pair in marriage_nodes:
-                dot.edge(marriage_nodes[kunci_pair], pid, color="#455A64", penwidth="1.5")
+                source_id = marriage_nodes[kunci_pair]
+                children_by_source.setdefault(source_id, []).append(pid)
             else:
                 for p in parent_ids[:2]:
-                    dot.edge(p, pid, color="#455A64", penwidth="1.5")
-        elif len(parent_ids) == 1:
+                    children_by_source.setdefault(p, []).append(pid)
+        else:
             p = parent_ids[0]
             pas_p = data[p].get("pasangan_id")
             if pas_p and pas_p in data:
                 kunci_pair = tuple(sorted([p, pas_p]))
-                dot.edge(marriage_nodes[kunci_pair], pid, color="#455A64", penwidth="1.5")
+                source_id = marriage_nodes[kunci_pair]
+                children_by_source.setdefault(source_id, []).append(pid)
             else:
-                dot.edge(p, pid, color="#455A64", penwidth="1.5")
+                children_by_source.setdefault(p, []).append(pid)
+
+    # Gambar garis orang tua -> anak secara berurutan (Anak ke-1, ke-2, dst.)
+    for source_id, child_ids in children_by_source.items():
+        child_ids_sorted = sorted(
+            child_ids,
+            key=lambda cid: (data[cid].get("anak_ke", 1), data[cid].get("nama", "").lower()),
+        )
+        for cid in child_ids_sorted:
+            dot.edge(source_id, cid, color="#455A64", penwidth="1.5")
 
     return dot
 
@@ -249,11 +281,13 @@ with st.sidebar:
     with tab_tambah:
         with st.form("form_tambah", clear_on_submit=True):
             nama_baru = st.text_input("Nama Lengkap*")
+            ttl_baru = st.text_input("Tempat, Tanggal Lahir (TTL)", placeholder="Contoh: Jakarta, 12 Mei 1980")
             gender_baru = st.selectbox("Jenis Kelamin", ["Laki-laki", "Perempuan"])
             status_baru = st.selectbox("Status", ["Hidup", "Meninggal"])
 
             opsi_ortu = get_opsi_orang_tua()
             pilihan_ortu = st.selectbox("Orang Tua (Pasangan)", list(opsi_ortu.keys()))
+            anak_ke_baru = st.number_input("Anak ke-", min_value=1, step=1, value=1)
 
             daftar_calon_pasangan = {"-- Belum Menikah / Tidak Ada --": None}
             for pid, info in data.items():
@@ -269,10 +303,12 @@ with st.sidebar:
                     new_id = f"p_{uuid.uuid4().hex[:8]}"
                     data[new_id] = {
                         "nama": nama_baru.strip(),
+                        "ttl": ttl_baru.strip(),
                         "gender": gender_baru,
                         "status": status_baru,
                         "pasangan_id": None,
                         "parent_ids": opsi_ortu[pilihan_ortu],
+                        "anak_ke": int(anak_ke_baru),
                     }
                     pas_id = daftar_calon_pasangan[pilihan_pasangan]
                     if pas_id:
@@ -296,6 +332,7 @@ with st.sidebar:
 
             with st.form("form_edit"):
                 edit_nama = st.text_input("Nama Lengkap", value=info_saat_ini.get("nama", ""))
+                edit_ttl = st.text_input("Tempat, Tanggal Lahir (TTL)", value=info_saat_ini.get("ttl", ""))
                 edit_gender = st.selectbox(
                     "Jenis Kelamin",
                     ["Laki-laki", "Perempuan"],
@@ -312,6 +349,13 @@ with st.sidebar:
                 list_ortu_keys = list(opsi_ortu_edit.keys())
                 idx_ortu = list_ortu_keys.index(label_ortu_awal) if label_ortu_awal in list_ortu_keys else 0
                 edit_ortu = st.selectbox("Orang Tua (Pasangan)", list_ortu_keys, index=idx_ortu)
+
+                edit_anak_ke = st.number_input(
+                    "Anak ke-",
+                    min_value=1,
+                    step=1,
+                    value=int(info_saat_ini.get("anak_ke", 1)),
+                )
 
                 opsi_pas_edit = {"-- Belum Menikah / Tidak Ada --": None}
                 label_pas_awal = "-- Belum Menikah / Tidak Ada --"
@@ -335,9 +379,11 @@ with st.sidebar:
                         st.error("Nama tidak boleh kosong!")
                     else:
                         data[edit_id]["nama"] = edit_nama.strip()
+                        data[edit_id]["ttl"] = edit_ttl.strip()
                         data[edit_id]["gender"] = edit_gender
                         data[edit_id]["status"] = edit_status
                         data[edit_id]["parent_ids"] = opsi_ortu_edit[edit_ortu]
+                        data[edit_id]["anak_ke"] = int(edit_anak_ke)
                         set_pasangan(edit_id, opsi_pas_edit[edit_pasangan])
                         save_data()
                         st.success("Perubahan disimpan!")
