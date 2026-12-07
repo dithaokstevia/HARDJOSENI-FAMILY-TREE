@@ -240,9 +240,9 @@ def get_opsi_orang_tua(exclude_id=None):
 
 
 def get_opsi_tampilan_pasangan():
-    """Daftar pilihan tampilan: Keluarga Besar + semua pasangan untuk Keluarga Kecil."""
+    """Daftar pilihan tampilan: hanya pasangan dengan format 'Keluarga : Pasangan'."""
     data = st.session_state.keluarga
-    opsi = {"🌳 Keluarga Besar (Semua)": None}
+    opsi = {}
     pasangan_tercatat = set()
 
     for pid, info in data.items():
@@ -254,7 +254,7 @@ def get_opsi_tampilan_pasangan():
                 id_1, id_2 = kunci_pair
                 nama_1 = data[id_1].get("nama", "Tanpa Nama")
                 nama_2 = data[id_2].get("nama", "Tanpa Nama")
-                opsi[f"💑 Keluarga Kecil: {nama_1} ❤️ {nama_2}"] = (id_1, id_2)
+                opsi[f"Keluarga : {nama_1} & {nama_2}"] = (id_1, id_2)
 
     return opsi
 
@@ -476,8 +476,8 @@ def buat_grafik_silsilah_svg(filter_couple=None):
     )
 
 
-def export_png_and_pdf(filter_couple=None, scale=2):
-    """Merender silsilah menjadi file PNG dan PDF beresolusi tinggi."""
+def export_all_formats(filter_couple=None, scale=2):
+    """Merender silsilah menjadi file PNG, JPG, WEBP (IMG), dan PDF beresolusi tinggi."""
     data = st.session_state.keluarga
     roots, svg_w, svg_h, AVATAR_SIZE, AVATAR_R, LEVEL_H = build_tree_layout(data, filter_couple)
     img_w = int(svg_w * scale)
@@ -589,13 +589,21 @@ def export_png_and_pdf(filter_couple=None, scale=2):
     for r in roots:
         draw_unit(r)
 
+    rgb_canvas = canvas.convert("RGB")
+
     png_buf = io.BytesIO()
     canvas.save(png_buf, format="PNG")
 
-    pdf_buf = io.BytesIO()
-    canvas.convert("RGB").save(pdf_buf, format="PDF", resolution=150.0)
+    jpg_buf = io.BytesIO()
+    rgb_canvas.save(jpg_buf, format="JPEG", quality=95)
 
-    return png_buf.getvalue(), pdf_buf.getvalue()
+    webp_buf = io.BytesIO()
+    canvas.save(webp_buf, format="WEBP", quality=95)
+
+    pdf_buf = io.BytesIO()
+    rgb_canvas.save(pdf_buf, format="PDF", resolution=150.0)
+
+    return png_buf.getvalue(), jpg_buf.getvalue(), webp_buf.getvalue(), pdf_buf.getvalue()
 
 
 def display_interactive_family_tree(svg_code):
@@ -851,50 +859,69 @@ with st.sidebar:
             except Exception as e:
                 st.error(f"File tidak valid: {e}")
 
-# --- AREA UTAMA: PILIHAN TAMPILAN, DOWNLOAD & GRAFIK SILSILAH ---
+# --- AREA UTAMA: PILIHAN KELUARGA, MENU DOWNLOAD & GRAFIK SILSILAH ---
 if not data:
     st.info("👈 Silakan mulai tambahkan anggota keluarga melalui panel di sebelah kiri.")
 else:
     opsi_tampilan = get_opsi_tampilan_pasangan()
-    col_view, col_png, col_pdf, col_svg = st.columns([3, 1, 1, 1], vertical_alignment="bottom")
+    col_view, col_dl = st.columns([3, 1], vertical_alignment="bottom")
 
     with col_view:
-        pilihan_view = st.selectbox("👨‍👩‍👧‍👦 Pilih Tampilan Silsilah", list(opsi_tampilan.keys()))
-    filter_couple = opsi_tampilan[pilihan_view]
+        pilihan_view = st.selectbox(
+            "👨‍👩‍👧‍👦 Pilih Tampilan Silsilah",
+            list(opsi_tampilan.keys()),
+            index=None,
+            placeholder="Pilih Keluarga : Pasangan (kosongkan untuk semua)",
+        )
+    filter_couple = opsi_tampilan[pilihan_view] if pilihan_view else None
 
     svg_result = buat_grafik_silsilah_svg(filter_couple=filter_couple)
-    png_bytes, pdf_bytes = export_png_and_pdf(filter_couple=filter_couple)
+    png_bytes, jpg_bytes, webp_bytes, pdf_bytes = export_all_formats(filter_couple=filter_couple)
 
-    if filter_couple:
-        slug_nama = re.sub(r"[^a-zA-Z0-9]+", "_", pilihan_view.replace("💑 Keluarga Kecil:", "")).strip("_").lower()
+    if filter_couple and pilihan_view:
+        slug_nama = re.sub(r"[^a-zA-Z0-9]+", "_", pilihan_view.replace("Keluarga :", "")).strip("_").lower()
         base_filename = f"silsilah_keluarga_{slug_nama}"
     else:
-        base_filename = "silsilah_keluarga_besar"
+        base_filename = "silsilah_keluarga"
 
-    with col_png:
-        st.download_button(
-            "🖼️ Gambar (PNG)",
-            data=png_bytes,
-            file_name=f"{base_filename}.png",
-            mime="image/png",
-            use_container_width=True,
-        )
-    with col_pdf:
-        st.download_button(
-            "📄 PDF",
-            data=pdf_bytes,
-            file_name=f"{base_filename}.pdf",
-            mime="application/pdf",
-            use_container_width=True,
-        )
-    with col_svg:
-        st.download_button(
-            "📐 SVG",
-            data=svg_result.encode("utf-8"),
-            file_name=f"{base_filename}.svg",
-            mime="image/svg+xml",
-            use_container_width=True,
-        )
+    with col_dl:
+        with st.popover("⬇️ Download", use_container_width=True):
+            st.caption("Pilih format file:")
+            st.download_button(
+                "🖼️ PNG (.png)",
+                data=png_bytes,
+                file_name=f"{base_filename}.png",
+                mime="image/png",
+                use_container_width=True,
+            )
+            st.download_button(
+                "🖼️ JPG (.jpg)",
+                data=jpg_bytes,
+                file_name=f"{base_filename}.jpg",
+                mime="image/jpeg",
+                use_container_width=True,
+            )
+            st.download_button(
+                "🖼️ IMG / WEBP (.webp)",
+                data=webp_bytes,
+                file_name=f"{base_filename}.webp",
+                mime="image/webp",
+                use_container_width=True,
+            )
+            st.download_button(
+                "📐 SVG (.svg)",
+                data=svg_result.encode("utf-8"),
+                file_name=f"{base_filename}.svg",
+                mime="image/svg+xml",
+                use_container_width=True,
+            )
+            st.download_button(
+                "📄 PDF (.pdf)",
+                data=pdf_bytes,
+                file_name=f"{base_filename}.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
 
     st.caption(
         "💡 **Tips Interaktif:** Gunakan **Scroll Mouse** untuk Zoom In/Out | **Klik & Tahan (Drag)** untuk menggeser canvas silsilah."
