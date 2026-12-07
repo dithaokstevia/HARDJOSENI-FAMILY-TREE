@@ -224,6 +224,7 @@ def get_opsi_orang_tua(exclude_id=None):
     opsi = {"-- Tidak Ada (Akar Keluarga) --": []}
     pasangan_tercatat = set()
 
+    daftar_pasangan = []
     for pid, info in data.items():
         pas_id = info.get("pasangan_id")
         if pas_id and pas_id in data:
@@ -233,25 +234,32 @@ def get_opsi_orang_tua(exclude_id=None):
             if kunci_pair not in pasangan_tercatat:
                 pasangan_tercatat.add(kunci_pair)
                 id_1, id_2 = kunci_pair
-                opsi[
-                    f"Pasangan: {data[id_1].get('nama', 'Tanpa Nama')} ❤️ {data[id_2].get('nama', 'Tanpa Nama')}"
-                ] = [id_1, id_2]
+                label = f"Pasangan: {data[id_1].get('nama', 'Tanpa Nama')} ❤️ {data[id_2].get('nama', 'Tanpa Nama')}"
+                daftar_pasangan.append((label, [id_1, id_2]))
 
+    for label, ids in sorted(daftar_pasangan, key=lambda x: x[0].lower()):
+        opsi[label] = ids
+
+    daftar_tunggal = []
     for pid, info in data.items():
         if pid == exclude_id:
             continue
         pas_id = info.get("pasangan_id")
         if not pas_id or pas_id not in data:
-            opsi[f"Tunggal: {info.get('nama', 'Tanpa Nama')}"] = [pid]
+            daftar_tunggal.append((f"Tunggal: {info.get('nama', 'Tanpa Nama')}", [pid]))
+
+    for label, ids in sorted(daftar_tunggal, key=lambda x: x[0].lower()):
+        opsi[label] = ids
 
     return opsi
 
 
 def get_opsi_tampilan_pasangan():
-    """Daftar pilihan tampilan: hanya pasangan dengan format 'Keluarga : Pasangan'."""
+    """Daftar pilihan tampilan: hanya pasangan dengan format 'Keluarga : Pasangan', urut abjad."""
     data = st.session_state.keluarga
     opsi = {}
     pasangan_tercatat = set()
+    items = []
 
     for pid, info in data.items():
         pas_id = info.get("pasangan_id")
@@ -262,7 +270,10 @@ def get_opsi_tampilan_pasangan():
                 id_1, id_2 = kunci_pair
                 nama_1 = data[id_1].get("nama", "Tanpa Nama")
                 nama_2 = data[id_2].get("nama", "Tanpa Nama")
-                opsi[f"Keluarga : {nama_1} & {nama_2}"] = (id_1, id_2)
+                items.append((f"Keluarga : {nama_1} & {nama_2}", (id_1, id_2)))
+
+    for label, pair in sorted(items, key=lambda x: x[0].lower()):
+        opsi[label] = pair
 
     return opsi
 
@@ -509,7 +520,7 @@ def compute_relationships(data, visible_ids):
                 if cid not in seen_c:
                     seen_c.add(cid)
                     unique_entries.append((cid, pid_ortu))
-            unique_entries.sort(key=lambda item: (data[item[0]].get("nama", ""), data[item[0]].get("anak_ke", 1)))
+            unique_entries.sort(key=lambda item: (data[item[0]].get("nama", "").lower(), data[item[0]].get("anak_ke", 1)))
             persepupuan[gp_names] = unique_entries
 
     permenantuan = {}
@@ -1076,8 +1087,11 @@ with st.sidebar:
             anak_ke_baru = st.number_input("Anak ke-", min_value=1, step=1, value=1)
 
             daftar_calon_pasangan = {"-- Belum Menikah / Tidak Ada --": None}
-            for pid, info in data.items():
-                daftar_calon_pasangan[info.get("nama", "Tanpa Nama")] = pid
+            for pid, info in sorted(data.items(), key=lambda x: x[1].get("nama", "").lower()):
+                nama_kandidat = info.get("nama", "Tanpa Nama")
+                if nama_kandidat in daftar_calon_pasangan:
+                    nama_kandidat = f"{nama_kandidat} [{pid[-4:]}]"
+                daftar_calon_pasangan[nama_kandidat] = pid
             pilihan_pasangan = st.selectbox("Pasangan (Menikah dengan)", list(daftar_calon_pasangan.keys()))
 
             submit_tambah = st.form_submit_button("Simpan Anggota", use_container_width=True)
@@ -1113,10 +1127,13 @@ with st.sidebar:
         if not data:
             st.info("Belum ada data anggota untuk diedit.")
         else:
-            daftar_anggota = {
-                f"{info.get('nama', 'Tanpa Nama')} ({info.get('gender', 'Laki-laki')})": pid
-                for pid, info in data.items()
-            }
+            daftar_anggota = {}
+            for pid, info in sorted(data.items(), key=lambda x: x[1].get("nama", "").lower()):
+                label = f"{info.get('nama', 'Tanpa Nama')} ({info.get('gender', 'Laki-laki')})"
+                if label in daftar_anggota:
+                    label = f"{label} [{pid[-4:]}]"
+                daftar_anggota[label] = pid
+
             pilih_label = st.selectbox("Pilih Anggota", list(daftar_anggota.keys()))
             edit_id = daftar_anggota[pilih_label]
             info_saat_ini = data[edit_id]
@@ -1152,9 +1169,11 @@ with st.sidebar:
 
                 opsi_pas_edit = {"-- Belum Menikah / Tidak Ada --": None}
                 label_pas_awal = "-- Belum Menikah / Tidak Ada --"
-                for pid, info in data.items():
+                for pid, info in sorted(data.items(), key=lambda x: x[1].get("nama", "").lower()):
                     if pid != edit_id:
                         nama_kandidat = info.get("nama", "Tanpa Nama")
+                        if nama_kandidat in opsi_pas_edit:
+                            nama_kandidat = f"{nama_kandidat} [{pid[-4:]}]"
                         opsi_pas_edit[nama_kandidat] = pid
                         if pid == info_saat_ini.get("pasangan_id"):
                             label_pas_awal = nama_kandidat
@@ -1227,7 +1246,7 @@ if not data:
     st.info("👈 Silakan mulai tambahkan anggota keluarga melalui panel di sebelah kiri.")
 else:
     opsi_tampilan = get_opsi_tampilan_pasangan()
-    col_view, col_dl = st.columns([3, 1], vertical_alignment="bottom")
+    col_view, col_dl = st.columns([4, 1], vertical_alignment="bottom")
 
     with col_view:
         pilihan_view = st.selectbox(
