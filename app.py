@@ -174,7 +174,8 @@ def get_node_style(gender, status):
 def buat_grafik_silsilah_svg():
     data = st.session_state.keluarga
     dot = graphviz.Digraph(format="svg")
-    dot.attr(rankdir="TB", splines="polyline", nodesep="0.5", ranksep="0.85", compound="true")
+    # splines=ortho untuk garis 90 derajat rapi tanpa zig-zag berantakan
+    dot.attr(rankdir="TB", splines="ortho", nodesep="0.6", ranksep="0.85", newrank="true")
     dot.attr("node", shape="box", style="filled,rounded", fontname="Helvetica", fontsize="11", margin="0.18,0.10")
 
     # 1. Buat Node Anggota
@@ -200,7 +201,7 @@ def buat_grafik_silsilah_svg():
             penwidth="2" if status == "Hidup" else "1.2",
         )
 
-    # 2. Kelompokkan Pasangan (Menikah) Tepat Berdampingan
+    # 2. Gambar Garis Pernikahan (Pasangan Menikah Berdampingan di Rank yang Sama)
     marriage_nodes = {}
     pasangan_tergambar = set()
 
@@ -214,16 +215,15 @@ def buat_grafik_silsilah_svg():
                 m_id = f"m_{id_1}_{id_2}"
                 marriage_nodes[kunci_pair] = m_id
 
-                # Buat Subgraph Keketatan Tinggi agar Pasangan TIDAK Terpisah
-                with dot.subgraph(name=f"sg_m_{id_1}_{id_2}") as s:
+                with dot.subgraph() as s:
                     s.attr(rank="same")
                     s.node(id_1)
                     s.node(
                         m_id,
                         label="",
                         shape="circle",
-                        width="0.16",
-                        height="0.16",
+                        width="0.14",
+                        height="0.14",
                         fixedsize="true",
                         style="filled",
                         fillcolor="#E91E63",
@@ -231,10 +231,10 @@ def buat_grafik_silsilah_svg():
                     )
                     s.node(id_2)
 
-                dot.edge(id_1, m_id, dir="none", color="#E91E63", penwidth="2.2", weight="10")
-                dot.edge(m_id, id_2, dir="none", color="#E91E63", penwidth="2.2", weight="10")
+                dot.edge(id_1, m_id, dir="none", color="#E91E63", penwidth="2.2")
+                dot.edge(m_id, id_2, dir="none", color="#E91E63", penwidth="2.2")
 
-    # 3. Kelompokkan Anak Berdasarkan Sumber Orang Tua & Urutkan "Anak ke-"
+    # 3. Kelompokkan Anak Berdasarkan Orang Tua & Urutkan "Anak ke-"
     children_by_source = {}
     for pid, info in data.items():
         parent_ids = [p for p in info.get("parent_ids", []) if p in data]
@@ -254,39 +254,19 @@ def buat_grafik_silsilah_svg():
             pas_p = data[p].get("pasangan_id")
             if pas_p and pas_p in data:
                 kunci_pair = tuple(sorted([p, pas_p]))
-                source_id = marriage_nodes[kunci_pair]
+                source_id = marriage_nodes.get(kunci_pair, p)
                 children_by_source.setdefault(source_id, []).append(pid)
             else:
                 children_by_source.setdefault(p, []).append(pid)
 
-    # 4. Gambar Garis Keturunan & Kunci Urutan Berdampingan (Rapi dari Kiri ke Kanan)
+    # 4. Hubungkan Garis Orang Tua -> Anak Secara Rapi
     for source_id, child_ids in children_by_source.items():
         child_ids_sorted = sorted(
             child_ids,
             key=lambda cid: (data[cid].get("anak_ke", 1), data[cid].get("nama", "").lower()),
         )
-
-        sibling_units = []
         for cid in child_ids_sorted:
-            dot.edge(source_id, cid, color="#455A64", penwidth="1.5", weight="2")
-
-            pas_c = data[cid].get("pasangan_id")
-            if pas_c and pas_c in data:
-                kunci_pair = tuple(sorted([cid, pas_c]))
-                m_node = marriage_nodes.get(kunci_pair)
-                if m_node:
-                    id_first, id_second = kunci_pair
-                    sibling_units.append([id_first, m_node, id_second])
-                else:
-                    sibling_units.append([cid])
-            else:
-                sibling_units.append([cid])
-
-        # Rantai Garis Kasat Mata (Invisible) untuk Menjaga Urutan Anak 1, 2 (+ Pasangan), 3, dst.
-        for idx in range(len(sibling_units) - 1):
-            left_node = sibling_units[idx][-1]
-            right_node = sibling_units[idx + 1][0]
-            dot.edge(left_node, right_node, style="invis", weight="5")
+            dot.edge(source_id, cid, color="#455A64", penwidth="1.5")
 
     svg_data = dot.pipe(format="svg").decode("utf-8")
     return svg_data
