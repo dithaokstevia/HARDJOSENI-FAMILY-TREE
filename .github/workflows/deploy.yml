@@ -2,7 +2,7 @@ name: Sync to Hugging Face Hub
 
 on:
   push:
-    branches: [main] # Ganti ke 'master' jika nama branch utama GitHub kamu adalah master
+    branches: [main, master]
 
   workflow_dispatch:
 
@@ -18,4 +18,4 @@ jobs:
       - name: Push to hub
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: git push --force https://dithaokstevia_HF:$HF_TOKEN@huggingface.co/spaces/dithaokstevia_HF/HARDJOSENI-FAMILY-TREE_SPACE main
+        run: git push --force https://dithaokstevia:$HF_TOKEN@huggingface.co/spaces/dithaokstevia/hardjoseni-family-tree HEAD:main
